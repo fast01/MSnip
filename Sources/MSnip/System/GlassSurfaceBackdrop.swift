@@ -216,8 +216,13 @@ final class MSnipGlassBackdropView: NSView, SurfaceRefreshable {
     static func usesNativeLiquidGlass(for style: AppSurfaceStyle? = nil) -> Bool {
         let resolved = style ?? GeekTheme.effectiveSurfaceStyle
         guard resolved == .liquidGlass else { return false }
+        #if MSNIP_NO_NATIVE_GLASS
+        // 旧 SDK 构建：跳过原生玻璃，回退到 NSVisualEffectView（installVisualEffect 路径）
+        return false
+        #else
         if #available(macOS 26.0, *) { return true }
         return false
+        #endif
     }
 
     private func teardownChildren() {
@@ -235,6 +240,7 @@ final class MSnipGlassBackdropView: NSView, SurfaceRefreshable {
     }
 
     private func installNativeLiquidGlass(dark: Bool) {
+        #if !MSNIP_NO_NATIVE_GLASS
         if #available(macOS 26.0, *) {
             let gv = NSGlassEffectView(frame: bounds)
             gv.autoresizingMask = [.width, .height]
@@ -243,8 +249,10 @@ final class MSnipGlassBackdropView: NSView, SurfaceRefreshable {
             insertAtBottom(gv)
             nativeGlassHost = gv
         }
+        #endif
     }
 
+    #if !MSNIP_NO_NATIVE_GLASS
     @available(macOS 26.0, *)
     private func configureNativeGlass(_ gv: NSGlassEffectView, dark: Bool) {
         // .clear 会透出底字。保留系统模糊，避免白底网页上的图标和文字混在一起。
@@ -258,6 +266,7 @@ final class MSnipGlassBackdropView: NSView, SurfaceRefreshable {
             gv.setValue(isInteractiveGlass, forKey: "effectIsInteractive")
         }
     }
+    #endif
 
     private func installVisualEffect(style: AppSurfaceStyle, dark: Bool, withinWindow: Bool) {
         let ev = NSVisualEffectView(frame: bounds)
@@ -295,9 +304,11 @@ final class MSnipGlassBackdropView: NSView, SurfaceRefreshable {
 
     private func updateExistingChildren(style: AppSurfaceStyle, dark: Bool, withinWindow: Bool) {
         if let gv = nativeGlassHost {
+            #if !MSNIP_NO_NATIVE_GLASS
             if #available(macOS 26.0, *), let glass = gv as? NSGlassEffectView {
                 configureNativeGlass(glass, dark: dark)
             }
+            #endif
             return
         }
         if let ev = effectView {
