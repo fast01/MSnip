@@ -1,15 +1,18 @@
 #!/usr/bin/env bash
 # 本机本地构建脚本（bundle.sh 的 -local 版本，原 bundle.sh 保持不变）。
 #
-# 与 bundle.sh 的差异（为适配本地旧工具链）：
-#   1. 不套用 bundle.sh 的特制 release 瘦身标志（-internalize-at-link / -no_function_starts /
-#      -objc_stubs_small / -exported_symbol 等）：本机旧 ld 在这些标志下会写出空 __LINKEDIT
-#      占位段，导致 codesign 严格校验拒绝签名。改用原生 `swift build -c release -Osize`，
-#      产物 LINKEDIT 正常、可用本机证书（默认 PingPlace）签名。
+# 与 bundle.sh 的差异（为适配本地旧工具链 / CLT 16.4 + SDK 15.5）：
+#   1. 用 `strip -S`（只去调试符号）代替 bundle.sh 的完整 `strip`。旧 strip 会把
+#      __LINKEDIT 的 fileoff 改到文件尾之外（fileoff > filesize），codesign 严格校验
+#      直接拒绝（main executable failed strict validation）。strip -S 后 LINKEDIT 正常、
+#      可签名，体积仍接近官方包（约 4.3MB vs 官方 3.6MB）。
 #   2. 不做 indexed 本地化打包（-DMSNIP_INDEXED_LOCALIZATION / __msnip_l10n 段），
 #      app 里直接放原始 Localizable.strings（sed 去注释），与 Debug 构建的加载路径一致。
 #   3. 默认跳过原生液态玻璃（本机 SDK < 26 无 NSGlassEffectView，回退 NSVisualEffectView）。
 #   4. 默认用本机证书签名（--local-cert 行为）。
+#   5. release 仍保留 bundle.sh 的 release 瘦身优化标志（-Osize / 反射裁剪 / 跨模块优化 /
+#      LLVM 合并 / dead_strip / -x / -exported_symbol _main 等），这些标志本身可签名；
+#      真正踩坑的只有完整 strip。
 #
 # 用法：
 #   bash scripts/bundle-local.sh [--arch arm64|x86_64] [--release|--debug] \
@@ -80,7 +83,31 @@ rm -rf "$DIST_DIR" 2>/dev/null || true
 mkdir -p "$MACOS_DIR" "$RES_DIR"
 
 BUILD_FLAGS=(--product "$APP_NAME")
-[ "$RELEASE" = "1" ] && BUILD_FLAGS+=(-c release -Xswiftc -Osize)
+if [ "$RELEASE" = "1" ]; then
+    # 与 bundle.sh 相同的 release 瘦身优化（-Osize / 反射裁剪 / 跨模块优化 / LLVM 合并等）。
+    # 关键区别：这些标志单独/组合都不会产生空 __LINKEDIT；真正踩坑的是 bundle.sh 里的完整 strip。
+    BUILD_FLAGS+=(
+        -c release -Xswiftc -Osize -Xswiftc -gnone
+        -Xswiftc -Xfrontend -Xswiftc -disable-reflection-metadata
+        -Xswiftc -cross-module-optimization
+        -Xswiftc -Xfrontend -Xswiftc -enable-single-module-llvm-emission
+        -Xswiftc -Xllvm -Xswiftc -ir-outliner
+        -Xswiftc -Xllvm -Xswiftc -enable-linkonceodr-ir-outlining
+        -Xswiftc -Xllvm -Xswiftc -enable-linkonceodr-outlining
+        -Xswiftc -Xllvm -Xswiftc -enable-merge-functions
+        -Xswiftc -Xllvm -Xswiftc -mergefunc-use-aliases
+        -Xswiftc -Xllvm -Xswiftc -swiftmergefunc-threshold=3
+        -Xswiftc -Xllvm -Xswiftc -enable-gvn-hoist
+        -Xswiftc -Xllvm -Xswiftc -enable-gvn-sink
+        -Xswiftc -Xllvm -Xswiftc -tail-merge-size=1
+        -Xswiftc -Xllvm -Xswiftc -inline-threshold=0
+        -Xswiftc -Xfrontend -Xswiftc -disable-incremental-llvm-codegen
+        -Xswiftc -Xfrontend -Xswiftc -internalize-at-link
+        -Xlinker -dead_strip -Xlinker -dead_strip_dylibs -Xlinker -x
+        -Xlinker -exported_symbol -Xlinker _main
+        -Xlinker -no_function_starts -Xlinker -objc_stubs_small
+    )
+fi
 [ "$NO_NATIVE_GLASS" = "1" ] && BUILD_FLAGS+=(-Xswiftc -DMSNIP_NO_NATIVE_GLASS)
 TRIPLE="${TARGET_ARCH}-apple-macosx${MIN_MACOS}"
 if [ "$TARGET_ARCH" != "$HOST_ARCH" ]; then
@@ -95,12 +122,18 @@ if [ ! -f "$BUILT_SRC" ]; then
 fi
 cp "$BUILT_SRC" "$MACOS_DIR/$APP_NAME"
 chmod +x "$MACOS_DIR/$APP_NAME"
+# release：只去调试符号（strip -S）。bundle.sh 用的完整 `strip` 在旧工具链下会把
+# __LINKEDIT 的文件偏移改到文件尾之外（fileoff > filesize），导致 codesign 严格校验拒绝；
+# strip -S 只删调试符号，保留必要符号表，LINKEDIT 正常、可签名，体积接近官方包。
+if [ "$RELEASE" = "1" ]; then
+    strip -S "$MACOS_DIR/$APP_NAME" 2>/dev/null || true
+fi
 BUILT_ARCHS="$(lipo -archs "$MACOS_DIR/$APP_NAME")"
 if [ "$BUILT_ARCHS" != "$TARGET_ARCH" ]; then
     echo "  ❌ 架构校验失败：期望 ${TARGET_ARCH}，实际 $BUILT_ARCHS" >&2
     exit 1
 fi
-echo "  ✓ 已生成 ${TARGET_ARCH} 二进制"
+echo "  ✓ 已生成 ${TARGET_ARCH} 二进制 ($(( $(stat -f%z "$MACOS_DIR/$APP_NAME") / 1024 )) KB)"
 
 # 防止死代码裁剪误删 Objective-C 类注册表，导致运行时 NSWindow/NSView KVO 触发 _objc_fatal
 if ! otool -l "$MACOS_DIR/$APP_NAME" | awk '$1 == "sectname" && $2 == "__objc_classlist" { found = 1 } END { exit !found }'; then
