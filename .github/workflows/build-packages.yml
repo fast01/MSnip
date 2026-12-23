@@ -14,9 +14,21 @@ concurrency:
 
 jobs:
   build:
-    runs-on: xcode-27
+    # 用标准 macos-15 runner：xcode-27 大型标签在免费/公共仓库上经常抢不到机器。
+    # 15.x 默认 Xcode 16 编不了 NSGlassEffectView，需切到 Xcode 26 SDK（与 release-tests 的 macos-15 分支一致）。
+    runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
+
+      - name: Select Xcode 26 SDK
+        run: |
+          xcodes=(/Applications/Xcode_26*.app)
+          if [ -n "${xcodes[0]}" ] && [ -d "${xcodes[0]}" ]; then
+            echo "DEVELOPER_DIR=${xcodes[0]}/Contents/Developer" >> "$GITHUB_ENV"
+            echo "Using ${xcodes[0]}"
+          else
+            echo "No Xcode 26 found; using default toolchain"
+          fi
 
       - name: Show toolchain
         run: |
