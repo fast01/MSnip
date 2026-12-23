@@ -14,9 +14,10 @@ concurrency:
 
 jobs:
   build:
-    # 用标准 macos-15 runner：xcode-27 大型标签在免费/公共仓库上经常抢不到机器。
+    # 用 x86_64 的 macos-15 runner：arm64 macOS runner 容量紧张、常排队超时；
+    # x86_64 runner 更好分配，交叉编译 arm64 不受宿主架构影响。
     # 15.x 默认 Xcode 16 编不了 NSGlassEffectView，需切到 Xcode 26 SDK（与 release-tests 的 macos-15 分支一致）。
-    runs-on: macos-15
+    runs-on: macos-15-intel
     steps:
       - uses: actions/checkout@v4
 
