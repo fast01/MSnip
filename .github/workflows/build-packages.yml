@@ -1,0 +1,54 @@
+name: Build packages
+
+# 手动触发：在分支上编译并打包 arm64 / x86_64 两个 zip，供本地验证与下载。
+# 与 ci.yml 的打包任务同构，但只在 workflow_dispatch 时运行，不影响 main 的常规 CI。
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-packages-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: xcode-27
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Show toolchain
+        run: |
+          xcodebuild -version
+          swift --version
+          echo "macOS SDK $(xcrun --show-sdk-version)"
+
+      - name: Check file line count limit (<= 800 lines)
+        run: |
+          while IFS= read -r f; do
+            n=$(wc -l < "$f" | tr -d ' ')
+            if [ "$n" -gt 800 ]; then
+              echo "::error file=$f::File exceeds 800 lines ($n lines)"
+              exit 1
+            fi
+          done < <(find Sources -name '*.swift')
+
+      - name: Build Debug & Run Unit Tests
+        run: |
+          swift build
+          swift run MSnipTests
+
+      - name: Package Apple silicon and Intel builds
+        run: |
+          mkdir -p packages
+          bash scripts/bundle.sh --arch arm64
+          cp dist/MSnip-v*-macOS-arm64.zip packages/
+          bash scripts/bundle.sh --arch x86_64
+          cp dist/MSnip-v*-macOS-x86_64.zip packages/
+
+      - name: Upload packages
+        uses: actions/upload-artifact@v4
+        with:
+          name: MSnip-macOS
+          path: packages/*.zip

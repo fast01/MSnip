@@ -21,6 +21,8 @@ final class SelectionBubbleController: NSObject {
     var isSuppressed: (() -> Bool)?
     var configuredActionsProvider: (() -> [SelectionActionKind])?
     var searchEngineProvider: (() -> SelectionSearchEngine)?
+    var placementAnchorProvider: (() -> SelectionBubbleAnchor)?
+    var placementOffsetProvider: (() -> CGFloat)?
     var onOpenTranslateWindow: ((String, NSRunningApplication?, NSPoint, TranslationTaskMode, Bool) -> Void)?
     var onPinText: ((String, NSPoint) -> Void)?
     var onShelveText: ((String) -> Void)?
@@ -306,7 +308,11 @@ final class SelectionBubbleController: NSObject {
         let barView = SelectionActionBarView(actions: resolved, selection: text, scale: screen?.backingScaleFactor ?? 2)
         let barSize = barView.bounds.size
         let vf = screen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
-        let bubbleFrame = SelectionBubblePlacement.frame(near: cursor, screenVisibleFrame: vf, bubbleSize: barSize, selection: selection)
+        let bubbleFrame = SelectionBubblePlacement.frame(
+            near: cursor, screenVisibleFrame: vf, bubbleSize: barSize, selection: selection,
+            anchor: placementAnchorProvider?() ?? .topCenter,
+            offset: placementOffsetProvider?() ?? SelectionBubblePlacement.defaultOffset
+        )
 
         let p = Self.makePanel(frame: bubbleFrame)
 

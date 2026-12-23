@@ -72,6 +72,10 @@ extension AppController {
         }
         selectionBubbleController.configuredActionsProvider = { [weak self] in self?.config.selectionBubbleActions ?? SelectionActionKind.defaultEnabled }
         selectionBubbleController.searchEngineProvider = { [weak self] in self?.config.selectionSearchEngine ?? .bing }
+        selectionBubbleController.placementAnchorProvider = { [weak self] in self?.config.selectionBubblePosition ?? .topCenter }
+        selectionBubbleController.placementOffsetProvider = { [weak self] in
+            self?.config.selectionBubbleOffset ?? SelectionBubblePlacement.defaultOffset
+        }
         selectionBubbleController.onOpenTranslateWindow = { [weak self] text, app, anchor, mode, editable in
             guard let self, !self.isTakingScreenshot else { return }
             self.textTranslateController.present(
@@ -544,8 +548,8 @@ extension AppController {
         }
         guard beginScreenRead() else { return }
         Task { @MainActor [weak self] in
-            let snap = await ScreenCapturer.captureScreen(displayID: target.displayID)
             guard let self else { return }
+            let snap = await ScreenCapturer.captureScreen(displayID: target.displayID, showsCursor: self.config.keepCursorInScreenshot)
             self.endScreenRead()
             guard let snap else {
                 self.permissionGuide.show(opening: .screenRecording)

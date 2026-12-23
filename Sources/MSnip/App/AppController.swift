@@ -348,13 +348,13 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMe
         let snapMode = config.autoSnapMode
         let selfSnap = RegionAXPreindexer.captureSelfWindows(primaryScreenHeight: primaryH, includeControls: snapMode != .windowOnly)
         Task { @MainActor [weak self] in
+            guard let self else { return }
             async let detectorTask = Task.detached(priority: .userInitiated) {
                 RegionDetector.captureBeforeOverlay(primaryScreenHeight: primaryH, frontmostPID: frontPID,
                                                     selfWindows: selfSnap, snapMode: snapMode)
             }.value
-            async let snapshotsTask = ScreenCapturer.captureAllScreens()
+            async let snapshotsTask = ScreenCapturer.captureAllScreens(showsCursor: self.config.keepCursorInScreenshot)
             let (regionDetector, snapshots) = await (detectorTask, snapshotsTask)
-            guard let self else { return }
             self.endScreenRead()
             guard !snapshots.isEmpty else {
                 ScreenCapturer.runtimeVerifiedAccess = false
@@ -541,10 +541,10 @@ extension AppController {
         }
         guard beginScreenRead() else { return }
         Task { @MainActor [weak self] in
+            guard let self else { return }
             // 仅菜单点击触发时稍等 40ms 待顶部菜单收起，全局快捷键触发零延迟直抓
             if fromMenu { try? await Task.sleep(nanoseconds: 40_000_000) }
-            let snap = await ScreenCapturer.captureScreen(displayID: displayID)
-            guard let self else { return }
+            let snap = await ScreenCapturer.captureScreen(displayID: displayID, showsCursor: self.config.keepCursorInScreenshot)
             self.endScreenRead()
             guard let snap else {
                 ScreenCapturer.runtimeVerifiedAccess = false

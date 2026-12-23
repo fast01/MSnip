@@ -7,6 +7,7 @@ import MSnipCore
 final class GeneralModeControls {
     var exportFmtPill: GeekDropdownPill?; var export1xSwitch: GeekToggleSwitch?; var terminalAdaptSwitch: GeekToggleSwitch?
     var appearanceSegment: GeekSegmentControl?; var surfaceStyleSegment: GeekSegmentControl?
+    var cursorSwitch: GeekToggleSwitch?
     var languagePill: GeekDropdownPill?; var themeToggleBtn: GeekButton?
     var gifPresetSegment: GeekSegmentControl?; var mp4ResSegment: GeekSegmentControl?
     var mp4FpsSegment: GeekSegmentControl?; var mp4AudioModeSegment: GeekSegmentControl?
@@ -52,9 +53,9 @@ extension TranslationSettingsWindow {
         axPermBtn.onClick = { [weak self] in self?.onOpenPermissionGuide?(.accessibility) }
         permCard.addSubview(axPermBtn)
 
-        // 2) 基础（8 行：外观模式、界面质感、自动识别、界面语言、开机自启、菜单栏图标、快捷键提示、保存位置）
+        // 2) 基础（9 行：外观模式、界面质感、自动识别、保留光标、界面语言、开机自启、菜单栏图标、快捷键提示、保存位置）
         y = permCard.frame.maxY + sectionGap
-        let baseCard = makeSettingsCard(title: L("基础"), rows: 8, y: y, cardX: cardX, cardW: cardW, in: content)
+        let baseCard = makeSettingsCard(title: L("基础"), rows: 9, y: y, cardX: cardX, cardW: cardW, in: content)
 
         modeControls.appearanceSegment = addSegmentRow(
             L("外观模式"), row: 0, width: 276, items: AppAppearanceMode.allCases.map(\.title),
@@ -80,8 +81,13 @@ extension TranslationSettingsWindow {
             guard let self, let mode = AutoSnapMode(rawValue: index), self.appConfigProvider?().autoSnapMode != mode else { return }
             self.onAppConfigMutated? { $0.autoSnapMode = mode }
         }
+        modeControls.cursorSwitch = addBoolSwitchRow(
+            L("截图时，保留光标指针"), row: 3,
+            tip: L("区域与全屏截图会包含鼠标指针；仅对 ScreenCaptureKit 抓帧生效，录屏的「录屏显示鼠标光标」独立控制"),
+            in: baseCard, \.keepCursorInScreenshot
+        )
         modeControls.languagePill = addDropdownRow(
-            L("界面语言"), row: 3, width: 160, symbol: "globe", items: MSnipInterfaceLanguage.allCases.map(\.nativeName),
+            L("界面语言"), row: 4, width: 160, symbol: "globe", items: MSnipInterfaceLanguage.allCases.map(\.nativeName),
             tip: L("切换 MSnip 的界面语言（重启后生效）；「跟随系统」时按 macOS 首选语言自动选择"), in: baseCard
         ) { idx in
             let all = MSnipInterfaceLanguage.allCases
@@ -91,15 +97,15 @@ extension TranslationSettingsWindow {
                 MSnipRelauncher.relaunch(arguments: ["--settings"])
             }
         }
-        loginSwitch = addSwitchRow(L("开机自动启动"), row: 4, in: baseCard) { on in _ = LaunchAtLoginManager.setEnabled(on) }
+        loginSwitch = addSwitchRow(L("开机自动启动"), row: 5, in: baseCard) { on in _ = LaunchAtLoginManager.setEnabled(on) }
         menuBarIconSwitch = addBoolSwitchRow(
-            L("在菜单栏中显示"), row: 5, isOn: true,
+            L("在菜单栏中显示"), row: 6, isOn: true,
             tip: L("隐藏后快捷键仍然有效；在启动台或访达中再次打开 MSnip 即可回到设置"), in: baseCard, \.showMenuBarIcon
         )
-        tipsSwitch = addBoolSwitchRow(L("截图时显示快捷键提示"), row: 6, in: baseCard, \.showShortcutTips)
+        tipsSwitch = addBoolSwitchRow(L("截图时显示快捷键提示"), row: 7, in: baseCard, \.showShortcutTips)
 
-        baseCard.addHairline(atY: rowH * 7)
-        addRowLabel(L("截图保存位置"), y: rowH * 7, height: rowH, in: baseCard)
+        baseCard.addHairline(atY: rowH * 8)
+        addRowLabel(L("截图保存位置"), y: rowH * 8, height: rowH, in: baseCard)
         let chooseBtn = GeekButton(title: L("更改"), style: .subtle)
         let openDirBtn = GeekButton(title: L("打开"), style: .subtle)
         let openW = openDirBtn.widthFitting(atLeast: 56), chooseW = chooseBtn.widthFitting(atLeast: 56)
@@ -109,16 +115,16 @@ extension TranslationSettingsWindow {
         saveDirPathLabel.usesSingleLineMode = true
         saveDirPathLabel.cell?.truncatesLastVisibleLine = true
         saveDirPathLabel.toolTip = "~/Pictures/MSnip"
-        GeekTheme.placeCentered(saveDirPathLabel, x: 124, width: max(80, chooseX - 124 - 14), centerY: rowH * 7 + rowH * 0.5)
+        GeekTheme.placeCentered(saveDirPathLabel, x: 124, width: max(80, chooseX - 124 - 14), centerY: rowH * 8 + rowH * 0.5)
         saveDirPathLabel.autoresizingMask = [.width]
         baseCard.addSubview(saveDirPathLabel)
 
-        chooseBtn.frame = NSRect(x: chooseX, y: rowH * 7 + segY, width: chooseW, height: segH)
+        chooseBtn.frame = NSRect(x: chooseX, y: rowH * 8 + segY, width: chooseW, height: segH)
         chooseBtn.autoresizingMask = [.minXMargin]
         chooseBtn.onClick = { [weak self] in self?.chooseQuickSaveDirectory() }
         baseCard.addSubview(chooseBtn)
 
-        openDirBtn.frame = NSRect(x: openX, y: rowH * 7 + segY, width: openW, height: segH)
+        openDirBtn.frame = NSRect(x: openX, y: rowH * 8 + segY, width: openW, height: segH)
         openDirBtn.autoresizingMask = [.minXMargin]
         openDirBtn.onClick = { [weak self] in
             NSWorkspace.shared.open(ClipboardAndSave.resolveQuickSaveDirectory(preferred: self?.appConfigProvider?().lastSaveDirectory))
@@ -175,6 +181,7 @@ extension TranslationSettingsWindow {
         menuBarIconSwitch?.isOn = cfg.showMenuBarIcon
         tipsSwitch.isOn = cfg.showShortcutTips
         autoSnapSegment.selectedIndex = cfg.autoSnapMode.rawValue
+        modeControls.cursorSwitch?.isOn = cfg.keepCursorInScreenshot
         modeControls.languagePill?.selectedIndex = MSnipInterfaceLanguage.allCases.firstIndex(of: .current()) ?? 0
         keychainSwitch?.isOn = draft.preferKeychainStorage
         let supportedFmts = CaptureExportFormat.supportedFormats

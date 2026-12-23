@@ -66,21 +66,48 @@ extension SelectionGestureFilter {
     }
 }
 
+/// 划词工具条相对光标的展示方位（上/下 × 左/中/右）。坐标沿用 AppKit 全局屏幕点（左下原点），「上」即 y 更大。
+public enum SelectionBubbleAnchor: String, CaseIterable, Codable, Equatable, Sendable {
+    case topLeading, topCenter, topTrailing, bottomLeading, bottomCenter, bottomTrailing
+
+    public var title: String {
+        switch self {
+        case .topLeading:     return L("上左")
+        case .topCenter:      return L("上中")
+        case .topTrailing:    return L("上右")
+        case .bottomLeading:  return L("下左")
+        case .bottomCenter:   return L("下中")
+        case .bottomTrailing: return L("下右")
+        }
+    }
+}
+
 /// 坐标均为 AppKit 全局屏幕点（左下角原点）。有可靠字框时贴近松手的一端，避免挡住多行选区。
 public enum SelectionBubblePlacement {
+    public static let defaultOffset: CGFloat = 8
+
     public static func frame(
         near cursor: CGPoint,
         screenVisibleFrame vf: CGRect,
         bubbleSize size: CGSize = CGSize(width: 24, height: 24),
         margin: CGFloat = 8,
-        selection: CGRect? = nil
+        selection: CGRect? = nil,
+        anchor: SelectionBubbleAnchor = .topCenter,
+        offset: CGFloat = SelectionBubblePlacement.defaultOffset
     ) -> CGRect {
         let screen = vf.insetBy(dx: margin, dy: margin)
-        let wide = size.width > 40
-        var x = wide ? cursor.x - size.width * 0.5 : cursor.x + 8
-        if !wide && x + size.width > screen.maxX { x = cursor.x - 8 - size.width }
-        var y = cursor.y + (wide ? 10 : 6)
-        if y + size.height > screen.maxY { y = cursor.y - (wide ? 12 : 8) - size.height }
+        let gap = min(max(0, offset), max(0, min(screen.width, screen.height) * 0.5 - size.height))
+        var x: CGFloat
+        var y: CGFloat
+        switch anchor {
+        case .topLeading, .bottomLeading:   x = cursor.x - gap - size.width
+        case .topTrailing, .bottomTrailing: x = cursor.x + gap
+        case .topCenter, .bottomCenter:     x = cursor.x - size.width * 0.5
+        }
+        switch anchor {
+        case .topLeading, .topCenter, .topTrailing:     y = cursor.y + gap
+        case .bottomLeading, .bottomCenter, .bottomTrailing: y = cursor.y - gap - size.height
+        }
 
         if let selection, !selection.isEmpty, !selection.isInfinite,
            selection.insetBy(dx: -20, dy: -20).contains(cursor) {
