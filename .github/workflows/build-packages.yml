@@ -14,16 +14,18 @@ concurrency:
 
 jobs:
   build:
-    # 用 macos-26（Xcode 26.6）：xcode-27 runner 池当前抢不到（排队 15 分钟超时，上游也撞上）。
-    # bundle.sh 的 3686 KB 体积红线是按 Xcode 27.1 产物定的；macos-26 的 arm64 产物约 3728 KB
-    # 略超红线。仅在本 workflow 的 runner 工作副本里临时放宽红线（仓库脚本不动）。
-    runs-on: macos-26
+    # 用 macos-15-intel（x86_64 池）：xcode-27 / macos-26 都是 macOS arm64 池，当前连续
+    # 排队 15 分钟抢不到（"capacity constraints"）。macos-15-intel 是唯一能分到的，
+    # 交叉编译 arm64 不受宿主架构影响；镜像带 Xcode 26.x（26.3 最新）。
+    # bundle.sh 的 3686 KB 红线按 Xcode 27.1 产物定；此工具链 arm64 约 4024 KB，
+    # 仅在本 workflow 的 runner 工作副本里临时放宽（仓库脚本不动）。
+    runs-on: macos-15-intel
     steps:
       - uses: actions/checkout@v4
 
       - name: Select newest Xcode 26 SDK
         run: |
-          # 取最新 26.x（26.6 / 26.5 / ...）。
+          # 取最新 26.x。
           shopt -s nullglob
           xcodes=(/Applications/Xcode_26*.app)
           if [ ${#xcodes[@]} -gt 0 ]; then
