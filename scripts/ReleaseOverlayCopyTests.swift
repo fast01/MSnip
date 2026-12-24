@@ -53,7 +53,96 @@ enum ReleaseOverlayCopyTests {
         print("  ✓ 最近截图和暂存架预览、拖出待写入文件")
     }
 
+    private static func checkSelectionPlacement() {
+        let configured: [SelectionActionKind] = [.translate, .openLink, .openPath, .copy, .search, .pin, .polish, .explain, .speak, .shelf]
+        let text = "普通汉字"
+        let eight = SelectionActionResolver.resolvedActions(for: text, configured: configured)
+        let link = SelectionActionResolver.resolvedActions(for: "https://example.com", configured: [.openLink, .translate, .copy])
+        check(eight.count == 8 && link.count == 3 && link[0].isContextInjected, "普通汉字和链接的动作分组")
+        let pair: [SelectionResolvedAction] = [.standard(.translate), .standard(.copy)]
+        let rows: [[SelectionResolvedAction]] = [eight, Array(eight.dropLast()), pair, link,
+                                                Array(pair.reversed()), [.standard(.copy)], [.standard(.translate)]]
+        let screen = CGRect(x: -1000, y: -200, width: 1000, height: 800)
+        let multi = CGRect(x: -580, y: 200, width: 230, height: 110)
+        let positions: [(CGPoint, CGRect?, SelectionBubblePlacementMode, Bool)] = [
+            (CGPoint(x: -400, y: 302), multi, .above, true), (CGPoint(x: -400, y: 302), multi, .below, false),
+            (CGPoint(x: -400, y: 208), multi, .above, false), (CGPoint(x: -999, y: 557), nil, .above, false),
+            (CGPoint(x: -1, y: -155), nil, .below, true)
+        ]
+        for actions in rows {
+            var ordered = actions
+            if let i = ordered.firstIndex(of: .standard(.copy)) { ordered.insert(.copyMenu, at: i + 1) }
+            let collapsible = ordered.count > 1
+            for scale in [CGFloat(1), 2] {
+                let direct = SelectionActionBarView(actions: actions, selection: text, scale: scale)
+                let dot = SelectionActionBarView(actions: actions, selection: text, scale: scale, isCompactTrigger: collapsible)
+                check(direct.actions == ordered && dot.actions == [actions[0]] && dot.bounds.size == CGSize(width: 26, height: 26),
+                      "直接显示须保留配置顺序，收起时仅显示首项")
+                if collapsible {
+                    var requests = 0
+                    dot.onRequestExpand = { requests += 1 }
+                    dot.mouseEntered(with: NSEvent.enterExitEvent(with: .mouseEntered, location: CGPoint(x: 13, y: 13),
+                        modifierFlags: [], timestamp: 0, windowNumber: 0, context: nil, eventNumber: 0, trackingNumber: 0, userData: nil)!)
+                    check(requests == 1, "移入小图标未触发展开")
+                }
+                for (point, selection, mode, above) in positions {
+                    func frame(_ size: CGSize) -> CGRect {
+                        SelectionBubblePlacement.frame(near: point, screenVisibleFrame: screen, bubbleSize: size, selection: selection, mode: mode)
+                    }
+                    let full = frame(direct.bounds.size), saved = frame(dot.fullSize)
+                    let compact = SelectionBubblePlacement.compactFrame(in: saved)
+                    let bar = SelectionActionBarView(actions: actions, selection: text, scale: scale,
+                        expandedWidth: collapsible ? saved.width : nil,
+                        expandingLeft: SelectionBubblePlacement.expandsLeft(saved, near: point, screen: screen))
+                    let expanded = bar.expandedFrame(in: saved), primary = bar.primaryIndex
+                    check(full == saved && bar.bounds.size == full.size && expanded.contains(compact) && compact.size == dot.bounds.size
+                          && (actions == pair ? expanded.midY == full.midY : expanded == full)
+                          && compact.midX == full.midX && compact.midY == full.midY, "折叠、展开与直接显示位置不一致")
+                    check(screen.insetBy(dx: 8, dy: 8).contains(full.union(expanded)) && (above ? full.minY > point.y : full.maxY < point.y)
+                          && !(selection?.intersects(full) ?? false), "多行选区避让或副屏贴边翻转失败")
+                    let center = CGPoint(x: compact.midX - expanded.minX, y: bar.bounds.midY)
+                    check(bar.actions[primary] == actions[0] && bar.slotRects[primary].contains(center), "原地点击未命中首项")
+                    if actions == eight || actions == pair {
+                        check(abs(bar.iconRects[primary].midX - center.x) <= 0.5, "翻译图标偏离小图标中心")
+                    }
+                    checkSelectionSlots(bar, expected: ordered)
+                }
+            }
+        }
+        for x: CGFloat in [-400, -700] {
+            let textBox = CGRect(x: x, y: screen.minY, width: 100, height: screen.height)
+            let point = CGPoint(x: x + (x > screen.midX ? 90 : 10), y: screen.midY)
+            let size = SelectionActionBarView(actions: pair).bounds.size
+            let full = SelectionBubblePlacement.frame(near: point, screenVisibleFrame: screen, bubbleSize: size, selection: textBox)
+            let bar = SelectionActionBarView(actions: pair, expandedWidth: size.width,
+                expandingLeft: SelectionBubblePlacement.expandsLeft(full, near: point, screen: screen))
+            check(!bar.expandedFrame(in: full).intersects(textBox), "整屏高选区侧移后，复制下拉应向外展开")
+        }
+        print("  ✓ 划词工具条折叠、悬停展开和直接显示的定位与点击")
+    }
+
+    private static func checkSelectionSlots(_ bar: SelectionActionBarView, expected: [SelectionResolvedAction]) {
+        var fired: [SelectionResolvedAction] = []
+        bar.onTrigger = { action, _ in fired.append(action) }
+        for (i, slot) in bar.slotRects.enumerated() {
+            let action = bar.actions[i]
+            let widthOK = action == .copyMenu
+                ? slot.width == 18 && i > 0 && bar.actions[i - 1] == .standard(.copy) && bar.slotRects[i - 1].maxX == slot.minX
+                : (action == .standard(.copy) ? slot.width == 22 : slot.width >= 22)
+            check(widthOK && bar.bounds.contains(slot) && slot.height == bar.bounds.height
+                  && (i == 0 || bar.slotRects[i - 1].maxX <= slot.minX), "展开后的按钮热区被挤压、重叠或越界")
+            func mouse(_ type: NSEvent.EventType) -> NSEvent {
+                NSEvent.mouseEvent(with: type, location: bar.convert(CGPoint(x: slot.midX, y: slot.midY), to: nil),
+                    modifierFlags: [], timestamp: 0, windowNumber: 0, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!
+            }
+            bar.mouseDown(with: mouse(.leftMouseDown))
+            bar.mouseUp(with: mouse(.leftMouseUp))
+        }
+        check(fired == bar.actions && fired.count == expected.count && expected.allSatisfy(fired.contains), "展开后按钮点击错位或丢失")
+    }
+
     private static func checkSelectionActions() {
+        checkSelectionPlacement()
         let board = NSPasteboard.withUniqueName()
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let file = directory.appendingPathComponent("shelf.json")
@@ -62,9 +151,6 @@ enum ReleaseOverlayCopyTests {
             try? FileManager.default.removeItem(at: directory)
         }
         let single = SelectionActionBarView(actions: [.standard(.copy)], selection: "one line\n").copyChoices
-        let compactDot = SelectionActionBarView(actions: [.standard(.copy), .standard(.translate)], selection: "one\ntwo", isCompactTrigger: true)
-        check(compactDot.bounds.size == SelectionActionBarView.singleSize && compactDot.actions.count == 1,
-              "小图标收起态应保持 26×26 单圆标且不附带复制下拉箭头")
         let tipAnchor = CGRect(x: 400, y: 400, width: 40, height: 28)
         let tipVF = CGRect(x: 0, y: 0, width: 1200, height: 800)
         let tipUp = FloatingTooltipHUD.placement(size: CGSize(width: 120, height: 48), anchor: tipAnchor, visibleFrame: tipVF, style: .callout, preferBelow: false)

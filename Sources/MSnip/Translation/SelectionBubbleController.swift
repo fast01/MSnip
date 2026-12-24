@@ -4,17 +4,6 @@ import Foundation
 import MSnipCore
 import QuartzCore
 
-enum SelectionCopyMode: String {
-    case plain, append, merge
-
-    @MainActor
-    func write(_ text: String, to board: NSPasteboard) -> Bool {
-        if self == .append { return SelectionTextGrabber.appendSelection(text, to: board) }
-        let result = self == .merge ? OCRTextFormatter.singleLineForCopy(text) : text
-        return !result.isEmpty && ClipboardAndSave.copyText(result, to: board)
-    }
-}
-
 /// 划词工具条优先读取辅助功能选区，必要时借用并还原剪贴板。关闭后移除全局监听和窗口。
 @MainActor
 final class SelectionBubbleController: NSObject {
@@ -62,10 +51,9 @@ final class SelectionBubbleController: NSObject {
     private var pendingLocalPath: SelectionLocalPath?
     private var pendingApp: NSRunningApplication?
     private var pendingAnchor: NSPoint = .zero
-    private var pendingScreen: NSScreen?
+    private var expansionFrame: NSRect?
     private var pendingIsEditable = false
     private var pendingActions: [SelectionResolvedAction] = []
-    private var isCompactCollapsed = false
     private var isContextMenuOpen = false
     private var quickSpeech: (text: String, speaker: SpeechPronouncer)?
     private var speechToast: ToastHUD.PendingToast?
@@ -166,6 +154,10 @@ final class SelectionBubbleController: NSObject {
             ) else { cancelInspection(); return }
             let anchor = flipY(point)
             let released = ContinuousClock.now
+            let terminal = ClipboardTerminalAdapter.isTerminalBundleID(start.bundleID)
+            let releaseCount = terminal && !SelectionTextGrabber.isBusy ? NSPasteboard.general.changeCount : nil
+            let observePair = releaseCount == start.pasteboardCount && !event.modifierFlags.contains(.shift)
+            let releasedAt = event.timestamp
             otherToolCopied = false
             installDismissMonitors()
             inspectTask = Task { [weak self] in
@@ -178,32 +170,48 @@ final class SelectionBubbleController: NSObject {
                 }
                 let prior = await before.value
                 guard prior.rawSelection != .blocked, !Task.isCancelled else { return }
+                var repeated: String?
+                if observePair, prior.window != nil, canReadTerminal(start.pid),
+                   SelectionGestureFilter.allowsClipboardBubbleFallback(forBundleID: start.bundleID) {
+                    let check = await SelectionAXReader.recheckBeforeCopy(pid: start.pid, at: point, probe: prior)
+                    if check == .empty || check == .unavailable {
+                        repeated = await SelectionTextGrabber.repeatedTerminalCopy(on: .general, before: start.pasteboardCount,
+                            bundleID: start.bundleID, releasedAt: releasedAt) { self.canReadTerminal(start.pid) }
+                    }
+                }
                 // 两次读取都以松手为起点，按下时的慢查询不会额外叠加固定延迟。
-                var allowFallback = true
+                var firstRead: SelectionReading?
                 for delay in [40, 120] {
                     do { try await Task.sleep(until: released + .milliseconds(delay), clock: .continuous) }
                     catch { return }
                     guard sourceApp(for: start.pid, allowOptionHeld: allowOpt) != nil else { return }
-                    let current = await SelectionAXReader.read(
-                        pid: start.pid, at: point,
-                        trimTrailingLineSpaces: ClipboardTerminalAdapter.isTerminalBundleID(start.bundleID)
-                    )
+                    let current = await SelectionAXReader.read(pid: start.pid, at: point, trimTrailingLineSpaces: terminal)
                     guard current.sameWindow(as: prior), !Task.isCancelled else { return }
                     let reading: SelectionReading
                     let isEditable: Bool
                     switch SelectionGestureFilter.bubbleStep(
                         before: prior.rawSelection, after: current.rawSelection, clickCount: clicks,
-                        differentElement: current.differentElement(from: prior), final: delay == 120
+                        differentElement: current.differentElement(from: prior), retrying: firstRead, isTerminal: terminal
                     ) {
                     case .stop: return
                     case .retry:
-                        allowFallback = current.rawSelection == .unavailable
+                        firstRead = current.rawSelection
                         continue
                     case .show:
                         reading = current.selection
                         isEditable = current.isEditable
+                    case .terminalCopy,
+                         .fallback where repeated != nil:
+                        guard let releaseCount, prior.window != nil, current.window != nil,
+                              let result = await inspectTerminalCopy(start, at: point, probe: current,
+                                  releasedAt: releasedAt, releaseCount: releaseCount, repeated: repeated),
+                              SelectionGestureFilter.bubbleStep(before: prior.rawSelection, after: result, clickCount: clicks,
+                                  differentElement: false, retrying: current.rawSelection, isTerminal: true) == .show
+                        else { return }
+                        reading = result
+                        isEditable = false // 自绘高亮不代表可替换的输入框选区
                     case .fallback:
-                        guard allowFallback, !otherToolCopied, !SelectionTextGrabber.isBusy,
+                        guard !otherToolCopied, !SelectionTextGrabber.isBusy,
                               SelectionGestureFilter.allowsClipboardBubbleFallback(forBundleID: start.bundleID),
                               let fallback = await inspectClipboard(start, at: point, probe: current, released: released,
                                   mayCopy: clicks >= 2 || dragDist >= 10, allowOption: allowOpt),
@@ -225,6 +233,30 @@ final class SelectionBubbleController: NSObject {
         }
     }
 
+    private func canReadTerminal(_ pid: pid_t) -> Bool {
+        !otherToolCopied && !SelectionTextGrabber.isBusy && sourceApp(for: pid, allowOptionHeld: true) != nil
+    }
+
+    /// 终端程序自行高亮时，只被动接收这次松手的自动复制。复核期间出现的原生选区仍然优先。
+    private func inspectTerminalCopy(_ start: MouseDown, at point: CGPoint, probe: SelectionAXReader.Probe,
+                                     releasedAt: TimeInterval, releaseCount: Int, repeated: String?) async -> SelectionReading? {
+        let board = NSPasteboard.general
+        guard canReadTerminal(start.pid), SelectionGestureFilter.allowsClipboardBubbleFallback(forBundleID: start.bundleID)
+        else { return nil }
+        if repeated == nil {
+            guard await SelectionTextGrabber.waitForTerminalCopy(on: board, before: start.pasteboardCount,
+                releasedAt: releasedAt), canReadTerminal(start.pid) else { return nil }
+        }
+        let latest = await SelectionAXReader.recheckBeforeCopy(pid: start.pid, at: point, probe: probe)
+        guard canReadTerminal(start.pid), latest != .blocked else { return nil }
+        if case .text = latest { return latest }
+        let first = start.pasteboardCount &+ (repeated == nil ? 0 : 1)
+        guard let text = SelectionTextGrabber.terminalSelection(from: board, before: first, bundleID: start.bundleID,
+            passiveReleaseCount: repeated == nil ? releaseCount : first) else { return nil }
+        if let repeated, !text.utf8.elementsEqual(repeated.utf8) { return nil }
+        return .text(text)
+    }
+
     private func inspectClipboard(_ start: MouseDown, at point: CGPoint, probe: SelectionAXReader.Probe,
                                   released: ContinuousClock.Instant, mayCopy: Bool, allowOption: Bool) async -> SelectionReading? {
         let pb = NSPasteboard.general
@@ -238,7 +270,8 @@ final class SelectionBubbleController: NSObject {
         if pb.changeCount != start.pasteboardCount {
             guard await SelectionAXReader.isTerminal(pid: pid, bundleID: start.bundleID),
                   !otherToolCopied, sourceApp(for: pid, allowOptionHeld: allowOption) != nil else { return nil }
-            return SelectionTextGrabber.terminalSelection(before: start.pasteboardCount, bundleID: start.bundleID).map { .text($0) }
+            return SelectionTextGrabber.terminalSelection(from: pb, before: start.pasteboardCount,
+                                                         bundleID: start.bundleID).map { .text($0) }
         }
         guard mayCopy else { return nil }
         let command = await SelectionTextGrabber.planClipboardCommand(
@@ -355,18 +388,17 @@ final class SelectionBubbleController: NSObject {
         pendingAnchor = cursor
         pendingIsEditable = isEditable
         pendingActions = resolved
-        isCompactCollapsed = canCollapse
 
         let screen = NSScreen.screens.first(where: { $0.frame.contains(cursor) }) ?? NSScreen.main ?? NSScreen.screens.first
-        pendingScreen = screen
         let barView = SelectionActionBarView(
             actions: resolved, selection: text, scale: screen?.backingScaleFactor ?? 2, isCompactTrigger: canCollapse
         )
-        let barSize = barView.bounds.size
         let vf = screen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
-        let bubbleFrame = SelectionBubblePlacement.frame(
-            near: cursor, screenVisibleFrame: vf, bubbleSize: barSize, selection: selection, mode: mode, compact: compact
+        let fullFrame = SelectionBubblePlacement.frame(
+            near: cursor, screenVisibleFrame: vf, bubbleSize: barView.fullSize, selection: selection, mode: mode
         )
+        expansionFrame = canCollapse ? fullFrame : nil
+        let bubbleFrame = canCollapse ? SelectionBubblePlacement.compactFrame(in: fullFrame) : fullFrame
         barView.prefersTooltipsBelow = bubbleFrame.midY < cursor.y
 
         let p = Self.makePanel(frame: bubbleFrame.insetBy(dx: -Self.glassPad, dy: -Self.glassPad))
@@ -395,26 +427,19 @@ final class SelectionBubbleController: NSObject {
     }
 
     private func expandCompactBubble(focusKeyboard: Bool) {
-        guard isCompactCollapsed, let p = panel, let raw = pendingRawText, !pendingActions.isEmpty else { return }
-        isCompactCollapsed = false
+        guard let full = expansionFrame, let p = panel, let raw = pendingRawText else { return }
+        expansionFrame = nil
         autoHideWorkItem?.cancel(); autoHideWorkItem = nil
-        let screen = pendingScreen ?? NSScreen.main ?? NSScreen.screens.first
-        let vf = screen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
-        let dotFrame = p.frame.insetBy(dx: Self.glassPad, dy: Self.glassPad)
-        let ordered = SelectionBubblePlacement.centeredExpansionOrder(for: pendingActions)
-        let barView = SelectionActionBarView(
-            actions: ordered.actions, selection: raw, scale: screen?.backingScaleFactor ?? 2,
-            isCompactTrigger: false, primaryIndex: ordered.primaryIndex
-        )
-        let expanded = SelectionBubblePlacement.expandedFrame(
-            fromDot: dotFrame, barSize: barView.bounds.size, anchorOffsetX: barView.primaryAnchorX, screenVisibleFrame: vf
-        )
+        let barView = SelectionActionBarView(actions: pendingActions, selection: raw, scale: p.backingScaleFactor,
+            expandedWidth: full.width, expandingLeft: SelectionBubblePlacement.expandsLeft(
+                full, near: pendingAnchor, screen: p.screen?.visibleFrame ?? full))
+        let expanded = barView.expandedFrame(in: full)
         let expandedPanel = expanded.insetBy(dx: -Self.glassPad, dy: -Self.glassPad)
         barView.prefersTooltipsBelow = expanded.midY < pendingAnchor.y
         let host = installBarView(barView, in: p)
         p.setFrame(expandedPanel, display: true)
         if !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion, let layer = host.layer {
-            let ax = max(0, min(host.bounds.width, dotFrame.midX - expandedPanel.minX))
+            let ax = full.midX - expandedPanel.minX
             let ay = host.bounds.midY
             var startT = CATransform3DMakeTranslation(ax, ay, 0)
             startT = CATransform3DScale(startT, 0.76, 0.94, 1.0)
@@ -659,7 +684,7 @@ final class SelectionBubbleController: NSObject {
             return
         }
         lastControlRelease = nil
-        if isCompactCollapsed { expandCompactBubble(focusKeyboard: true) }
+        if expansionFrame != nil { expandCompactBubble(focusKeyboard: true) }
         panel.allowKey = true
         panel.makeKey()
         guard panel.isKeyWindow, panel.makeFirstResponder(panel.initialFirstResponder) else {
@@ -751,11 +776,10 @@ final class SelectionBubbleController: NSObject {
             }
         }
         isContextMenuOpen = false
-        isCompactCollapsed = false
         pendingRawText = nil
         pendingLocalPath = nil
         pendingApp = nil
-        pendingScreen = nil
+        expansionFrame = nil
         pendingActions = []
     }
 }

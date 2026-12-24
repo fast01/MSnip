@@ -4,6 +4,18 @@ import Carbon
 import CoreGraphics
 import Foundation
 import MSnipCore
+import UniformTypeIdentifiers
+
+enum SelectionCopyMode: String {
+    case plain, append, merge
+
+    @MainActor
+    func write(_ text: String, to board: NSPasteboard) -> Bool {
+        if self == .append { return SelectionTextGrabber.appendSelection(text, to: board) }
+        let result = self == .merge ? OCRTextFormatter.singleLineForCopy(text) : text
+        return !result.isEmpty && ClipboardAndSave.copyText(result, to: board)
+    }
+}
 
 /// 划词取词与译文回填引擎：
 /// - 第一层：零剪贴板污染的辅助功能 API（`kAXSelectedTextAttribute` 与参数化选区范围）直接读取选中文本；
@@ -182,10 +194,60 @@ enum SelectionTextGrabber {
 
     // MARK: - Tier 2: Controlled ⌘C Fallback & Lossless Pasteboard Restore
 
+    /// 首笔限松手后 40ms。终端第二次清空可能恰好在第 40ms，首笔核准后才等到 65ms。
+    /// 漏掉第一份时不能从最后的版本号推断它们相同。两次都要独立核对来源、类型和读取前后的版本。
+    static func repeatedTerminalCopy(on board: NSPasteboard, before: Int, bundleID: String?,
+                                     releasedAt: TimeInterval, isCurrent: () -> Bool) async -> String? {
+        var deadline = releasedAt + 0.040
+        var first: (text: String, types: [NSPasteboard.PasteboardType])?
+        var seen = before
+        while !Task.isCancelled, !isBusy, ProcessInfo.processInfo.systemUptime < deadline {
+            let count = board.changeCount
+            if count != seen {
+                guard count == seen &+ 1, isCurrent() else { return nil }
+                // 清空、声明类型和填入内容之间都有间隙。只有纯文本还没填好时才复读同一版本。
+                let types = board.types ?? []
+                if !types.isEmpty, let text = terminalSelection(from: board, before: seen, bundleID: bundleID,
+                                                               passiveReleaseCount: seen) {
+                    guard SelectionGestureFilter.isValidBubbleSelection(text) else { return nil }
+                    if let first {
+                        guard first.types.count == types.count, first.types.allSatisfy(types.contains),
+                              first.text.utf8.elementsEqual(text.utf8) else { return nil }
+                        return text
+                    }
+                    first = (text, types)
+                    seen = count
+                    deadline = releasedAt + 0.065
+                } else if !types.isEmpty && (types.contains(sourceType) || !isOrdinaryText(types)) {
+                    return nil
+                }
+            }
+            do { try await Task.sleep(nanoseconds: first == nil ? 1_000_000 : 2_000_000) } catch { return nil }
+        }
+        return nil
+    }
+
+    /// 从松开鼠标起算，扣除两次 AX 读取用时。复用复制等待，每 15ms 检查一次，允许最后一次唤醒稍晚。
+    static func waitForTerminalCopy(on board: NSPasteboard, before: Int, releasedAt: TimeInterval) async -> Bool {
+        let deadline = releasedAt + 0.245
+        let remaining = deadline - ProcessInfo.processInfo.systemUptime
+        guard !isBusy, remaining > 0, await waitForChange(of: board, from: before, seconds: remaining) else { return false }
+        return !isBusy && ProcessInfo.processInfo.systemUptime <= deadline + 0.025 && board.changeCount == before &+ 1
+    }
+
     /// 仅在终端或已确认的编辑器内置终端接受选中即复制。此路径从不改写剪贴板。
-    static func terminalSelection(before: Int, bundleID: String?) -> String? {
-        guard !isBusy, let bundleID else { return nil }
-        return automaticText(.general, before: before, bundleID: bundleID, late: false)
+    static func terminalSelection(from board: NSPasteboard, before: Int, bundleID: String?,
+                                  passiveReleaseCount: Int? = nil) -> String? {
+        guard !isBusy, !Task.isCancelled, let bundleID else { return nil }
+        if let passiveReleaseCount {
+            // 终端内程序可能用 pbcopy，未声明来源。此时只认松手之后的一次单项纯文本写入。
+            guard ClipboardTerminalAdapter.isTerminalBundleID(bundleID), board.changeCount == before &+ 1,
+                  let items = board.pasteboardItems, items.count == 1 else { return nil }
+            let types = items[0].types
+            guard types.allSatisfy({ $0 == .string || $0 == sourceType || UTType($0.rawValue)?.conforms(to: .plainText) == true }),
+                  passiveReleaseCount == before || types.contains(sourceType) else { return nil }
+        }
+        return automaticText(board, before: before, bundleID: bundleID, late: false)
     }
 
     static func copySelectionForBubble(command: ClipboardCommand, pid: pid_t, pointer: CGPoint,
