@@ -100,6 +100,47 @@ func testUpdateCheck() {
     ])
     check(UpdateCheck.parseLatestRelease(badDigest, arch: "arm64")?.asset == nil, "缺少合法 64 位 SHA-256 摘要时必须拒绝自动安装")
 
+    // 5b) 官网边缘缓存镜像双通道映射、候选优先级与可重试网络错误分类
+    check(UpdateCheck.releaseAPIEndpoints == [UpdateCheck.mirrorLatestReleaseAPI, UpdateCheck.latestReleaseAPI],
+          "检查更新端点应优先官网镜像、回退 GitHub 官方 API")
+    if let armAsset = parsedArm?.asset {
+        let candidates = UpdateCheck.downloadCandidates(for: armAsset)
+        check(candidates.count == 2
+              && candidates[0].absoluteString == "https://msnip.online/dl/v1.2.0/MSnip-v1.2.0-macOS-arm64.zip"
+              && candidates[1] == armAsset.downloadURL,
+              "arm64 安装包应优先映射官网边缘镜像并保留 GitHub 官方直链作为回退")
+    } else {
+        check(false, "parsedArm?.asset 不应为空")
+    }
+    if let x64Asset = parsedX64?.asset {
+        let candidates = UpdateCheck.downloadCandidates(for: x64Asset)
+        check(candidates.count == 2
+              && candidates[0].absoluteString == "https://msnip.online/dl/v1.2.0/MSnip-v1.2.0-macOS-x86_64.zip"
+              && candidates[1] == x64Asset.downloadURL,
+              "x86_64 安装包应优先映射官网边缘镜像并保留 GitHub 官方直链作为回退")
+    } else {
+        check(false, "parsedX64?.asset 不应为空")
+    }
+    for badMirrorSource in [
+        "https://evil.example/xy-tuoren/MSnip/releases/download/v1.2.0/MSnip-v1.2.0-macOS-arm64.zip",
+        "https://github.com/xy-tuoren/MSnip/releases/download/v1.2.0/MSnip-v1.1.0-macOS-arm64.zip",
+        "https://github.com/xy-tuoren/MSnip/releases/download/v1.2.0/MSnip-v1.2.0-macOS-universal.zip",
+        "https://github.com/xy-tuoren/MSnip/releases/download/v1.2.0-beta/MSnip-v1.2.0-beta-macOS-arm64.zip",
+        "https://github.com/xy-tuoren/MSnip/releases/download/v1.2.0/sub/MSnip-v1.2.0-macOS-arm64.zip",
+        "http://github.com/xy-tuoren/MSnip/releases/download/v1.2.0/MSnip-v1.2.0-macOS-arm64.zip"
+    ] {
+        check(UpdateCheck.mirrorDownloadURL(for: URL(string: badMirrorSource)!) == nil,
+              "不合规或跨版本直链不得映射为官网镜像: \(badMirrorSource)")
+    }
+    check(UpdateCheck.isRetryableDownloadError(URLError(.timedOut))
+          && UpdateCheck.isRetryableDownloadError(URLError(.networkConnectionLost))
+          && UpdateCheck.isRetryableDownloadError(URLError(.cannotConnectToHost)),
+          "超时与断连应判为可重试/断点续传网络错误")
+    check(!UpdateCheck.isRetryableDownloadError(URLError(.cancelled))
+          && !UpdateCheck.isRetryableDownloadError(URLError(.badURL))
+          && !UpdateCheck.isRetryableDownloadError(NSError(domain: "test", code: 1)),
+          "主动取消或非网络瞬时错误不应触发重试")
+
     // 6) 原地替换路径校验、Team ID 解析与 Mach-O 架构魔数校验
     check(UpdateCheck.isSelfReplaceable(bundlePath: "/Applications/MSnip.app"), "/Applications/MSnip.app 应允许原地替换")
     check(UpdateCheck.isSelfReplaceable(bundlePath: "/Users/xy/Applications/MSnip.app"), "用户目录 Applications 应允许原地替换")

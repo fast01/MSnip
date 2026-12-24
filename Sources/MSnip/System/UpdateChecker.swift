@@ -4,9 +4,9 @@ import Foundation
 import MSnipCore
 
 /// 检查更新与应用内一键更新：
-/// - 仅在打开设置面板、点击设置窗左上角版本号，或展开状态栏菜单且距上次检查超过 10 分钟时向 GitHub 查询最新正式版，平时常驻待机不联网；
-/// - 点击更新前若缓存已超出 30 秒，会先轻量核对一次 `releases/latest`，确保连续发版后直接下载并安装最新版本；
-/// - 非 Homebrew 且安装路径可写时，直接在应用内下载当前芯片安装包，完成 SHA-256 / 签名 / 架构校验后原子替换并重启，免去手动下载与 `xattr`。
+/// - 仅在打开设置面板、点击设置窗左上角版本号，或展开状态栏菜单且距上次检查超过 10 分钟时查询最新正式版（优先官网边缘缓存镜像，失败自动回退 GitHub 官方 API），平时常驻待机不联网；
+/// - 点击更新前若缓存已超出 30 秒，会先轻量核对一次最新版本，确保连续发版后直接下载并安装最新版本；
+/// - 非 Homebrew 且安装路径可写时，优先走官网边缘镜像下载当前芯片安装包（支持断点续传与 GitHub 自动回退），完成 SHA-256 / 签名 / 架构校验后原子替换并重启，免去手动下载与 `xattr`。
 @MainActor
 final class UpdateChecker {
     enum Outcome {
@@ -41,6 +41,7 @@ final class UpdateChecker {
         static let latestNotesChecked = "MSnipUpdateLatestNotesChecked"
         static let lastCheckedAt = "MSnipUpdateLastCheckedAt"
         static let etag = "MSnipUpdateETag"
+        static let etagEndpoint = "MSnipUpdateETagEndpoint"
     }
 
     private var lastCheckedDate: Date? {
@@ -93,43 +94,56 @@ final class UpdateChecker {
         isChecking = true
         lastAttemptAt = Date()
 
-        var request = URLRequest(url: UpdateCheck.latestReleaseAPI, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 15)
-        request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
-        request.setValue("MSnip/\(currentVersion)", forHTTPHeaderField: "User-Agent")
         let cached = cachedRelease()
-        // 仅当缓存里已存有安装包资产与更新摘要记录时才复用 ETag，确保老版本升级后自动补全 SHA-256、直链与更新说明
-        if cached?.asset != nil, defaults.bool(forKey: Key.latestNotesChecked),
-           let etag = defaults.string(forKey: Key.etag), !etag.isEmpty {
-            request.setValue(etag, forHTTPHeaderField: "If-None-Match")
-        }
+        // 仅当缓存里已存有安装包资产与更新摘要记录时才复用 ETag，且只发给同一端点，避免镜像与 GitHub 间串用
+        let canReuseETag = cached?.asset != nil && defaults.bool(forKey: Key.latestNotesChecked)
+        let savedETag = canReuseETag ? defaults.string(forKey: Key.etag) : nil
+        let savedETagEndpoint = canReuseETag ? defaults.string(forKey: Key.etagEndpoint) : nil
         let session = URLSession(configuration: .ephemeral)
         Task { @MainActor [weak self] in
             var outcome = Outcome.failed
             var parsedRelease: ReleaseInfo?
             var newETag: String?
+            var newETagEndpoint: String?
             var clearCache = false
-            do {
-                let (data, response) = try await session.data(for: request)
-                let http = response as? HTTPURLResponse
-                let status = http?.statusCode ?? 0
-                if status == 304, let cached {
-                    outcome = UpdateCheck.isNewer(cached, than: currentVersion) ? .available(cached) : .upToDate
-                } else if status == 200, let release = UpdateCheck.parseLatestRelease(data) {
-                    parsedRelease = release
-                    newETag = http?.value(forHTTPHeaderField: "ETag")
-                    outcome = UpdateCheck.isNewer(release, than: currentVersion) ? .available(release) : .upToDate
-                    MSnipLog.info(.app, "Update check: latest=\(release.version) installed=\(currentVersion)")
-                } else if status == 404 {
-                    clearCache = true
-                    outcome = .upToDate
-                } else {
-                    MSnipLog.warning(.app, "Update check failed: HTTP \(status)")
+            for endpoint in UpdateCheck.releaseAPIEndpoints {
+                let timeout: TimeInterval = (endpoint == UpdateCheck.mirrorLatestReleaseAPI) ? 10 : 15
+                var request = URLRequest(url: endpoint, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: timeout)
+                request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
+                request.setValue("MSnip/\(currentVersion)", forHTTPHeaderField: "User-Agent")
+                let etagMatchesEndpoint = savedETagEndpoint == endpoint.absoluteString
+                    || (savedETagEndpoint == nil && endpoint == UpdateCheck.latestReleaseAPI)
+                if let savedETag, !savedETag.isEmpty, etagMatchesEndpoint {
+                    request.setValue(savedETag, forHTTPHeaderField: "If-None-Match")
                 }
-            } catch {
-                MSnipLog.warning(.app, "Update check failed: URLError \((error as? URLError)?.code.rawValue ?? -1)")
+                let hostLabel = endpoint.host ?? "-"
+                do {
+                    let (data, response) = try await session.data(for: request)
+                    let http = response as? HTTPURLResponse
+                    let status = http?.statusCode ?? 0
+                    if status == 304, let cached {
+                        outcome = UpdateCheck.isNewer(cached, than: currentVersion) ? .available(cached) : .upToDate
+                        break
+                    } else if status == 200, let release = UpdateCheck.parseLatestRelease(data) {
+                        parsedRelease = release
+                        newETag = http?.value(forHTTPHeaderField: "ETag")
+                        newETagEndpoint = endpoint.absoluteString
+                        outcome = UpdateCheck.isNewer(release, than: currentVersion) ? .available(release) : .upToDate
+                        MSnipLog.info(.app, "Update check (\(hostLabel)): latest=\(release.version) installed=\(currentVersion)")
+                        break
+                    } else if status == 404, endpoint == UpdateCheck.latestReleaseAPI {
+                        clearCache = true
+                        outcome = .upToDate
+                        break
+                    } else {
+                        MSnipLog.warning(.app, "Update check (\(hostLabel)) failed: HTTP \(status)")
+                    }
+                } catch {
+                    MSnipLog.warning(.app, "Update check (\(hostLabel)) failed: URLError \((error as? URLError)?.code.rawValue ?? -1)")
+                }
             }
             session.finishTasksAndInvalidate()
-            self?.finish(outcome, parsedRelease: parsedRelease, newETag: newETag, clearCache: clearCache)
+            self?.finish(outcome, parsedRelease: parsedRelease, newETag: newETag, newETagEndpoint: newETagEndpoint, clearCache: clearCache)
         }
     }
 
@@ -230,7 +244,8 @@ final class UpdateChecker {
         let verStr = currentVersion ?? "0"
         let cfg = URLSessionConfiguration.ephemeral
         cfg.timeoutIntervalForRequest = 30
-        cfg.timeoutIntervalForResource = 120
+        cfg.timeoutIntervalForResource = 300
+        cfg.waitsForConnectivity = false
 
         Task { @MainActor [weak self] in
             defer {
@@ -242,31 +257,70 @@ final class UpdateChecker {
             defer { try? FileManager.default.removeItem(at: stageDir) }
             do {
                 try FileManager.default.createDirectory(at: stageDir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-                var req = URLRequest(url: asset.downloadURL, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 30)
-                req.setValue("MSnip/\(verStr)", forHTTPHeaderField: "User-Agent")
                 let zipURL = stageDir.appendingPathComponent("update.zip")
                 let fallbackSize = asset.size
-                try await Self.downloadWithProgress(request: req, destinationURL: zipURL, configuration: cfg) { [weak self] written, expected in
-                    guard let self, self.downloadSessionToken == sessionToken, self.isDownloadingPhase else { return }
-                    let total = expected > 0 ? expected : fallbackSize
-                    let frac: Double
-                    let sub: String
-                    if total > 0 {
-                        let ratio = min(1.0, max(0.0, Double(written) / Double(total)))
-                        let pct = min(99, Int((ratio * 100.0).rounded()))
-                        frac = min(0.99, max(0.03, ratio))
-                        sub = "\(pct)% · \(Self.formatMB(written)) / \(Self.formatMB(total)) MB"
-                    } else {
-                        frac = min(0.95, 0.1 + Double(written) / 4_000_000.0)
-                        sub = L("已下载 %@ MB", Self.formatMB(written))
+                let candidates = UpdateCheck.downloadCandidates(for: asset)
+                var lastDownloadError: Error = UpdateInstallError.downloadFailed
+                var verifiedDownload = false
+
+                for (idx, candidateURL) in candidates.enumerated() {
+                    let hasNextCandidate = idx + 1 < candidates.count
+                    if idx > 0 {
+                        self?.lastProgressFraction = 0.02
+                        ToastHUD.showProgress(
+                            message: L("正在下载 MSnip %@…", versionLabel),
+                            subtitle: L("正在切换备用线路下载…"),
+                            progress: 0.02
+                        )
                     }
-                    self.lastProgressFraction = frac
-                    ToastHUD.showProgress(
-                        message: L("正在下载 MSnip %@…", versionLabel),
-                        subtitle: sub,
-                        progress: frac
-                    )
+                    do {
+                        try await Self.downloadCandidateWithRetry(
+                            url: candidateURL,
+                            userAgent: "MSnip/\(verStr)",
+                            destinationURL: zipURL,
+                            configuration: cfg,
+                            allowFreshRetry: !hasNextCandidate,
+                            onStatus: { [weak self] subtitle in
+                                guard let self, self.downloadSessionToken == sessionToken, self.isDownloadingPhase else { return }
+                                ToastHUD.showProgress(
+                                    message: L("正在下载 MSnip %@…", versionLabel),
+                                    subtitle: subtitle,
+                                    progress: self.lastProgressFraction
+                                )
+                            },
+                            onProgress: { [weak self] written, expected in
+                                guard let self, self.downloadSessionToken == sessionToken, self.isDownloadingPhase else { return }
+                                let total = expected > 0 ? expected : fallbackSize
+                                let frac: Double
+                                let sub: String
+                                if total > 0 {
+                                    let ratio = min(1.0, max(0.0, Double(written) / Double(total)))
+                                    let pct = min(99, Int((ratio * 100.0).rounded()))
+                                    frac = min(0.99, max(0.03, ratio))
+                                    sub = "\(pct)% · \(Self.formatMB(written)) / \(Self.formatMB(total)) MB"
+                                } else {
+                                    frac = min(0.95, 0.1 + Double(written) / 4_000_000.0)
+                                    sub = L("已下载 %@ MB", Self.formatMB(written))
+                                }
+                                self.lastProgressFraction = frac
+                                ToastHUD.showProgress(
+                                    message: L("正在下载 MSnip %@…", versionLabel),
+                                    subtitle: sub,
+                                    progress: frac
+                                )
+                            }
+                        )
+                        try await Self.verifyZipDigest(zipURL: zipURL, expectedSHA256: asset.sha256)
+                        verifiedDownload = true
+                        break
+                    } catch {
+                        try? FileManager.default.removeItem(at: zipURL)
+                        lastDownloadError = error
+                        let tag = (error as? UpdateInstallError)?.logTag ?? "net-\((error as? URLError)?.code.rawValue ?? -1)"
+                        MSnipLog.warning(.app, "Update download (\(candidateURL.host ?? "-")) failed: \(tag)")
+                    }
                 }
+                guard verifiedDownload else { throw lastDownloadError }
 
                 self?.isDownloadingPhase = false
                 self?.lastProgressFraction = 1.0
@@ -317,17 +371,70 @@ final class UpdateChecker {
         String(format: "%.1f", max(0.0, Double(bytes) / 1_048_576.0))
     }
 
-    private static func downloadWithProgress(
-        request: URLRequest,
+    private static func downloadCandidateWithRetry(
+        url: URL,
+        userAgent: String,
         destinationURL: URL,
         configuration: URLSessionConfiguration,
+        allowFreshRetry: Bool,
+        onStatus: @escaping @MainActor (String) -> Void,
         onProgress: @escaping @MainActor (Int64, Int64) -> Void
     ) async throws {
         let delegate = UpdateDownloadDelegate(destinationURL: destinationURL, onProgress: onProgress)
         let session = URLSession(configuration: configuration, delegate: delegate, delegateQueue: nil)
         defer { session.finishTasksAndInvalidate() }
+        var resumeData: Data?
+        var didFreshRetry = false
+        let maxAttempts = 3
+        for attempt in 0..<maxAttempts {
+            do {
+                try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
+                    if let data = resumeData {
+                        delegate.start(continuation: cont, session: session, resumeData: data)
+                    } else {
+                        var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 30)
+                        req.setValue(userAgent, forHTTPHeaderField: "User-Agent")
+                        delegate.start(continuation: cont, session: session, request: req)
+                    }
+                }
+                return
+            } catch {
+                let nextResume = ((error as NSError).userInfo[NSURLSessionDownloadTaskResumeData] as? Data)
+                    .flatMap { $0.isEmpty ? nil : $0 }
+                let canRetry = (attempt + 1 < maxAttempts) && UpdateCheck.isRetryableDownloadError(error)
+                if canRetry, let nextResume {
+                    resumeData = nextResume
+                    onStatus(L("网络波动，正在断点续传…"))
+                    try? await Task.sleep(nanoseconds: UInt64(attempt == 0 ? 800_000_000 : 1_600_000_000))
+                    continue
+                }
+                if canRetry, allowFreshRetry, !didFreshRetry {
+                    didFreshRetry = true
+                    resumeData = nil
+                    onStatus(L("正在连接下载服务器…"))
+                    try? await Task.sleep(nanoseconds: 1_000_000_000)
+                    continue
+                }
+                throw error
+            }
+        }
+    }
+
+    private static func verifyZipDigest(zipURL: URL, expectedSHA256: String) async throws {
         try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
-            delegate.start(continuation: cont, session: session, request: request)
+            DispatchQueue.global(qos: .userInitiated).async {
+                do {
+                    let attrs = try? FileManager.default.attributesOfItem(atPath: zipURL.path)
+                    let size = (attrs?[.size] as? NSNumber)?.int64Value ?? 0
+                    guard size > 0, size <= 64 * 1024 * 1024,
+                          try sha256Hex(of: zipURL) == expectedSHA256 else {
+                        throw UpdateInstallError.checksumMismatch
+                    }
+                    cont.resume()
+                } catch {
+                    cont.resume(throwing: error)
+                }
+            }
         }
     }
 
@@ -435,7 +542,13 @@ final class UpdateChecker {
 
     // MARK: - Cache & State
 
-    private func finish(_ outcome: Outcome, parsedRelease: ReleaseInfo? = nil, newETag: String? = nil, clearCache: Bool = false) {
+    private func finish(
+        _ outcome: Outcome,
+        parsedRelease: ReleaseInfo? = nil,
+        newETag: String? = nil,
+        newETagEndpoint: String? = nil,
+        clearCache: Bool = false
+    ) {
         isChecking = false
         if clearCache {
             clearCachedRelease()
@@ -458,8 +571,10 @@ final class UpdateChecker {
             defaults.set(true, forKey: Key.latestNotesChecked)
             if let newETag, !newETag.isEmpty {
                 defaults.set(newETag, forKey: Key.etag)
+                if let newETagEndpoint { defaults.set(newETagEndpoint, forKey: Key.etagEndpoint) }
             } else {
                 defaults.removeObject(forKey: Key.etag)
+                defaults.removeObject(forKey: Key.etagEndpoint)
             }
         }
         switch outcome {
@@ -484,7 +599,7 @@ final class UpdateChecker {
     }
 
     private func clearCachedRelease() {
-        for key in [Key.latestVersion, Key.latestPage, Key.latestNotes, Key.latestNotesChecked, Key.lastCheckedAt, Key.etag] {
+        for key in [Key.latestVersion, Key.latestPage, Key.latestNotes, Key.latestNotesChecked, Key.lastCheckedAt, Key.etag, Key.etagEndpoint] {
             defaults.removeObject(forKey: key)
         }
         clearCachedAsset()
@@ -522,6 +637,7 @@ private final class UpdateDownloadDelegate: NSObject, URLSessionDownloadDelegate
     private let onProgress: @MainActor (Int64, Int64) -> Void
     private let lock = NSLock()
     private var continuation: CheckedContinuation<Void, Error>?
+    private var activeTaskID: Int?
     private var lastReportUptime: TimeInterval = 0
 
     init(destinationURL: URL, onProgress: @escaping @MainActor (Int64, Int64) -> Void) {
@@ -530,18 +646,55 @@ private final class UpdateDownloadDelegate: NSObject, URLSessionDownloadDelegate
     }
 
     func start(continuation: CheckedContinuation<Void, Error>, session: URLSession, request: URLRequest) {
-        lock.lock()
-        self.continuation = continuation
-        lock.unlock()
-        session.downloadTask(with: request).resume()
+        begin(task: session.downloadTask(with: request), continuation: continuation)
     }
 
-    private func finish(_ result: Result<Void, Error>) {
+    func start(continuation: CheckedContinuation<Void, Error>, session: URLSession, resumeData: Data) {
+        begin(task: session.downloadTask(withResumeData: resumeData), continuation: continuation)
+    }
+
+    private func begin(task: URLSessionDownloadTask, continuation: CheckedContinuation<Void, Error>) {
         lock.lock()
+        self.continuation = continuation
+        self.activeTaskID = task.taskIdentifier
+        self.lastReportUptime = 0
+        lock.unlock()
+        task.resume()
+    }
+
+    private func finish(taskID: Int, _ result: Result<Void, Error>) {
+        lock.lock()
+        guard activeTaskID == taskID else { lock.unlock(); return }
         let cont = continuation
         continuation = nil
+        activeTaskID = nil
         lock.unlock()
         cont?.resume(with: result)
+    }
+
+    private func emitProgress(taskID: Int, written: Int64, expected: Int64, force: Bool) {
+        let now = ProcessInfo.processInfo.systemUptime
+        lock.lock()
+        guard activeTaskID == taskID else { lock.unlock(); return }
+        let shouldReport = force
+            || (now - lastReportUptime) >= 0.08
+            || (expected > 0 && written >= expected)
+        if shouldReport { lastReportUptime = now }
+        lock.unlock()
+        guard shouldReport else { return }
+        let cb = onProgress
+        DispatchQueue.main.async {
+            MainActor.assumeIsolated { cb(written, expected) }
+        }
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        downloadTask: URLSessionDownloadTask,
+        didResumeAtOffset fileOffset: Int64,
+        expectedTotalBytes: Int64
+    ) {
+        emitProgress(taskID: downloadTask.taskIdentifier, written: fileOffset, expected: expectedTotalBytes, force: true)
     }
 
     func urlSession(
@@ -551,39 +704,30 @@ private final class UpdateDownloadDelegate: NSObject, URLSessionDownloadDelegate
         totalBytesWritten: Int64,
         totalBytesExpectedToWrite: Int64
     ) {
-        let now = ProcessInfo.processInfo.systemUptime
-        lock.lock()
-        let shouldReport = (now - lastReportUptime) >= 0.08
-            || (totalBytesExpectedToWrite > 0 && totalBytesWritten >= totalBytesExpectedToWrite)
-        if shouldReport { lastReportUptime = now }
-        lock.unlock()
-        guard shouldReport else { return }
-        let cb = onProgress
-        DispatchQueue.main.async {
-            MainActor.assumeIsolated { cb(totalBytesWritten, totalBytesExpectedToWrite) }
-        }
+        emitProgress(taskID: downloadTask.taskIdentifier, written: totalBytesWritten, expected: totalBytesExpectedToWrite, force: false)
     }
 
     func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didFinishDownloadingTo location: URL) {
         guard let http = downloadTask.response as? HTTPURLResponse,
-              http.statusCode == 200,
+              http.statusCode == 200 || http.statusCode == 206,
               downloadTask.response?.url?.scheme == "https" else {
-            finish(.failure(UpdateInstallError.downloadFailed))
+            finish(taskID: downloadTask.taskIdentifier, .failure(UpdateInstallError.downloadFailed))
             return
         }
         do {
+            try? FileManager.default.removeItem(at: destinationURL)
             try FileManager.default.moveItem(at: location, to: destinationURL)
-            finish(.success(()))
+            finish(taskID: downloadTask.taskIdentifier, .success(()))
         } catch {
-            finish(.failure(UpdateInstallError.downloadFailed))
+            finish(taskID: downloadTask.taskIdentifier, .failure(UpdateInstallError.downloadFailed))
         }
     }
 
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
         if let error {
-            finish(.failure(error))
+            finish(taskID: task.taskIdentifier, .failure(error))
         } else {
-            finish(.failure(UpdateInstallError.downloadFailed))
+            finish(taskID: task.taskIdentifier, .failure(UpdateInstallError.downloadFailed))
         }
     }
 }

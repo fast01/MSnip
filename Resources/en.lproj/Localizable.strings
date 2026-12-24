@@ -1693,6 +1693,8 @@
 "当前安装位置无法自动覆盖，已打开发布页" = "Can't overwrite the current install location automatically; opened the release page";
 "正在下载 MSnip %@…" = "Downloading MSnip %@…";
 "正在连接下载服务器…" = "Connecting to download server…";
+"网络波动，正在断点续传…" = "Connection hiccup, resuming download…";
+"正在切换备用线路下载…" = "Switching to fallback download server…";
 "已下载 %@ MB" = "Downloaded %@ MB";
 "正在校验并安装 MSnip %@…" = "Verifying and installing MSnip %@…";
 "完成后将自动校验并重启" = "Will verify and relaunch automatically once finished";
