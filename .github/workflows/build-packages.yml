@@ -14,23 +14,23 @@ concurrency:
 
 jobs:
   build:
-    # 用 macos-26（与上游 ci.yml 临时切换一致）：镜像带更新的 Xcode 26.x（26.6），
-    # 旧 26.0.1 / 26.3 的 arm64 包会顶到 bundle.sh 的 3686 KB 体积红线。
-    runs-on: macos-26
+    # 用 xcode-27（macOS 27 + Xcode 27.x）：bundle.sh 的 3686 KB 体积红线按 Xcode 27.1
+    # 的 arm64 产物（3628 KB）定的；macos-26（Xcode 26.6）的 arm64 包约 3728~3744 KB，超红线。
+    runs-on: xcode-27
     steps:
       - uses: actions/checkout@v4
 
-      - name: Select newest Xcode 26 SDK
+      - name: Select newest Xcode 27 SDK
         run: |
-          # 取最新 26.x：26.0.1 的代码生成比 27.x 略大，可能顶到 bundle.sh 的体积红线。
+          # 取最新 27.x（27.3 / 27.2 / 27.1），与上游成功时（27.1）同代。
           shopt -s nullglob
-          xcodes=(/Applications/Xcode_26*.app)
+          xcodes=(/Applications/Xcode_27*.app)
           if [ ${#xcodes[@]} -gt 0 ]; then
             newest="$(printf '%s\n' "${xcodes[@]}" | sort -V | tail -1)"
             echo "DEVELOPER_DIR=${newest}/Contents/Developer" >> "$GITHUB_ENV"
             echo "Using ${newest}"
           else
-            echo "No Xcode 26 found; using default toolchain"
+            echo "No Xcode 27 found; using default toolchain"
           fi
 
       - name: Show toolchain
