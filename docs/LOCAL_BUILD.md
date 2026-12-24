@@ -117,29 +117,52 @@ codesign 严格校验必然拒绝。逐个验证过 `-internalize-at-link`、`-n
 产生空 `__LINKEDIT`，且都能正常签名。
 
 **解法**：
-- 用 `strip -S`（只去调试符号）替代完整 `strip`：LINKEDIT 正常、可签名。
+- **完全不 strip**（不完整 strip、也不用 `strip -S`）：见坑 3b，`strip -S` 也会导致启动失败。
 - release 优化标志全部保留（不再为了签名而放弃瘦身）。
+
+### 坑 3b：`strip -S` 能签名但启动被 SIGKILL（AppleSystemPolicy 拒绝）
+
+**现象**：先按坑 3 的解法用 `strip -S`，app 签名 `valid on disk`、`spctl accepted`，但
+`open` 报
+`RBSRequestErrorDomain Code=5 "Launch failed." / NSPOSIXErrorDomain Code=153 "Launchd job spawn failed"`；
+直接跑二进制 0.004s 就被杀（exit 137 = SIGKILL）。
+
+**排查**：
+- 系统日志：`log show --predicate 'eventMessage CONTAINS "MSnip"'` 看到内核
+  `(AppleSystemPolicy) ASP: Security policy would not allow process: <pid> <path>`。
+- 隔离变量：PingPlace 签名的 hello-world 能跑；11MB 裸 release 能跑；同一二进制加
+  `strip -S` 后就 SIGKILL；**完整瘦身标志但不 strip** 能跑（4.2MB）。→ 元凶是 `strip -S`。
+- `strip -S` 只删调试符号却破坏了该工具链二进制，被内核安全策略拦截，签名校验查不出。
+
+**解法**：**不做任何 strip**。完整瘦身标志 + 不 strip 仍有约 4.2MB，只比 strip -S 多
+约 130KB，却能正常运行。
 
 ### 坑 4：本地 release 体积 11MB，远大于官方 3.6MB
 
-**根因**：早期为绕开坑 3，把 `bundle.sh` 的 release 瘦身标志全去掉了；且完整 strip 删掉的
-符号表（约 5.6MB）才是体积大头。
+**根因**：早期为绕开坑 3 的签名失败，把 `bundle.sh` 的 release 瘦身标志全去掉了。
 
-**解法**：保留全部 release 瘦身标志 + `strip -S`。体积变化实测：
+**解法**：保留全部 release 瘦身标志、不做 strip。体积变化实测：
 
-| 阶段 | 二进制大小 |
-|---|---|
-| 裸 release（无瘦身标志、无 strip） | 11.1 MB |
-| + `strip -x` | 9.4 MB |
-| + 全部 release 瘦身标志 + `strip -S` | **4.1 MB** |
-| 官方发布包（Xcode 26 全流程） | ~3.6 MB |
+| 阶段 | 二进制大小 | 可运行 |
+|---|---|---|
+| 裸 release（无瘦身标志、无 strip） | 11.1 MB | ✓ |
+| + 全部 release 瘦身标志（不 strip） | **4.2 MB** | ✓ |
+| + 上述标志再 `strip -S` | 4.1 MB | ✗ SIGKILL |
+| 官方发布包（Xcode 26 全流程） | ~3.6 MB | ✓ |
 
-差值与官方约 0.5MB 左右（本地化未做 indexed 打包等），功能等价。
+与官方差约 0.5MB（本地化未做 indexed 打包等），功能等价。
 
-### 坑 5：其它环境限制（非本次代码问题）
+### 坑 5：其它环境限制与 CI 状态
 
-- 既有几个测试文件（`ScrollViewTrackerTests` 等）在旧编译器上 type-check 超时——测试
-  代码本身复杂度问题，CI（Xcode 27）可过。
+- **3 个既有测试文件 type-check 超时**：`ScrollViewTrackerTests.swift:460`、
+  `ScrollPanelCoverageTests.swift:230`、`ScrollPageEffectsTests.swift:210`。旧和新的
+  Swift（6.1.2 与 CI 的 Swift 6.2 / Xcode 26.0.1 与 Xcode 27）都会报
+  `the compiler is unable to type-check this expression in reasonable time`——`swift build`
+  会连带编译测试 target，因此本地 `swift build` 与 GitHub CI 的 `swift build + MSnipTests`
+  都在这一步失败。**本次未修改这些测试**；上游 `xy-tuoren/MSnip` 的 main 同样失败（其最新
+  commit 还临时把 CI 的 `xcode-27` 换成 `macos-26`）。解法方向（未实施）：把超时的长表达式
+  拆成显式类型 `let` 中间变量（编译器报错本身也这么建议）。`bundle-local.sh` 因用
+  `swift build --product MSnip` 只编主 target，不受影响。
 - 无 Xcode，无法本地跑完整 `bundle.sh`（release 流程会碰坑 3）。
 
 ## 4. CLT ManifestAPI 的改动与恢复
@@ -163,7 +186,7 @@ CLT（`xcode-select --install`）找回。恢复后系统回到「原始 dylib +
 ## 5. 本地构建用法
 
 ```bash
-# 本地 release 包（PingPlace 签名，约 4.3MB）
+# 本地 release 包（PingPlace 签名，约 4.4MB）
 bash scripts/bundle-local.sh --arch arm64
 
 # 本地 Debug 包（可签，约 22MB）
@@ -183,6 +206,6 @@ bash scripts/install-local.sh --rebuild
 | 工具链 | CLT 16.4 + SDK 15.5 | Xcode 26/27 + 新 SDK |
 | 原生液态玻璃 | 跳过（回退 `NSVisualEffectView`） | 原生 `NSGlassEffectView` |
 | 本地化 | 原始 `.strings` | indexed（`__msnip_l10n` + lzma） |
-| strip | `strip -S` | 完整 `strip` |
+| strip | 不 strip | 完整 `strip`（新工具链下正常） |
 | 签名 | PingPlace（本机自用） | ad-hoc / Developer ID + 公证 |
-| 体积 | ~4.3 MB | ~3.6 MB |
+| 体积 | ~4.4 MB | ~3.6 MB |

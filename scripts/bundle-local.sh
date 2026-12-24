@@ -2,17 +2,18 @@
 # 本机本地构建脚本（bundle.sh 的 -local 版本，原 bundle.sh 保持不变）。
 #
 # 与 bundle.sh 的差异（为适配本地旧工具链 / CLT 16.4 + SDK 15.5）：
-#   1. 用 `strip -S`（只去调试符号）代替 bundle.sh 的完整 `strip`。旧 strip 会把
-#      __LINKEDIT 的 fileoff 改到文件尾之外（fileoff > filesize），codesign 严格校验
-#      直接拒绝（main executable failed strict validation）。strip -S 后 LINKEDIT 正常、
-#      可签名，体积仍接近官方包（约 4.3MB vs 官方 3.6MB）。
+#   1. 完全不做 strip。旧工具链的 strip 会破坏二进制：
+#      - 完整 strip：__LINKEDIT 的 fileoff 改到文件尾之外（fileoff > filesize），
+#        codesign 严格校验拒绝（main executable failed strict validation）。
+#      - strip -S：虽能通过签名，但产出二进制被内核 AppleSystemPolicy 拒绝启动
+#        （进程被 SIGKILL，log 里 "ASP: Security policy would not allow process"）。
+#      不做 strip 时 release 包约 4.2MB，接近官方 3.6MB。
 #   2. 不做 indexed 本地化打包（-DMSNIP_INDEXED_LOCALIZATION / __msnip_l10n 段），
 #      app 里直接放原始 Localizable.strings（sed 去注释），与 Debug 构建的加载路径一致。
 #   3. 默认跳过原生液态玻璃（本机 SDK < 26 无 NSGlassEffectView，回退 NSVisualEffectView）。
 #   4. 默认用本机证书签名（--local-cert 行为）。
-#   5. release 仍保留 bundle.sh 的 release 瘦身优化标志（-Osize / 反射裁剪 / 跨模块优化 /
-#      LLVM 合并 / dead_strip / -x / -exported_symbol _main 等），这些标志本身可签名；
-#      真正踩坑的只有完整 strip。
+#   5. release 保留 bundle.sh 的 release 瘦身优化标志（-Osize / 反射裁剪 / 跨模块优化 /
+#      LLVM 合并 / dead_strip / -x / -exported_symbol _main 等），这些标志本身可签名、可运行。
 #
 # 用法：
 #   bash scripts/bundle-local.sh [--arch arm64|x86_64] [--release|--debug] \
@@ -122,12 +123,9 @@ if [ ! -f "$BUILT_SRC" ]; then
 fi
 cp "$BUILT_SRC" "$MACOS_DIR/$APP_NAME"
 chmod +x "$MACOS_DIR/$APP_NAME"
-# release：只去调试符号（strip -S）。bundle.sh 用的完整 `strip` 在旧工具链下会把
-# __LINKEDIT 的文件偏移改到文件尾之外（fileoff > filesize），导致 codesign 严格校验拒绝；
-# strip -S 只删调试符号，保留必要符号表，LINKEDIT 正常、可签名，体积接近官方包。
-if [ "$RELEASE" = "1" ]; then
-    strip -S "$MACOS_DIR/$APP_NAME" 2>/dev/null || true
-fi
+# 不做任何 strip：旧工具链的 strip（完整或 -S）会破坏二进制——完整 strip 让
+# __LINKEDIT fileoff 超出文件尾（codesign 严格校验拒绝）；strip -S 虽能签名，但
+# 产出的二进制会被内核 AppleSystemPolicy 拒绝启动（SIGKILL）。不减 strip 体积仍约 4.2MB。
 BUILT_ARCHS="$(lipo -archs "$MACOS_DIR/$APP_NAME")"
 if [ "$BUILT_ARCHS" != "$TARGET_ARCH" ]; then
     echo "  ❌ 架构校验失败：期望 ${TARGET_ARCH}，实际 $BUILT_ARCHS" >&2
