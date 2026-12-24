@@ -192,6 +192,56 @@ private func drawFloatingButton(_ f: inout EffectRaster, y: Int) {
     f.fill(278, y + 12, 20, 4, 255, 255, 255); f.fill(286, y + 12, 4, 18, 255, 255, 255)
 }
 
+/// 半透明毛玻璃顶栏：对前 40 行做 5×5 均值模糊，再叠加固定的「字」与底边线。
+private func frostedHeaderFrame(_ clean: EffectRaster) -> EffectRaster {
+    var f: EffectRaster = clean
+    let bar: Int = 40
+    let w: Int = effectsWidth
+    for y in 0..<bar {
+        for x in 0..<w {
+            var sumR: Int = 0, sumG: Int = 0, sumB: Int = 0, n: Int = 0
+            for dy in -2...2 {
+                for dx in -2...2 {
+                    let sx: Int = min(w - 1, max(0, x + dx))
+                    let sy: Int = min(clean.height - 1, max(0, y + dy))
+                    let k: Int = clean.i(sx, sy)
+                    sumR += Int(clean.px[k]); sumG += Int(clean.px[k + 1]); sumB += Int(clean.px[k + 2])
+                    n += 1
+                }
+            }
+            let r: UInt8 = UInt8((sumR / n * 30 + 245 * 70) / 100)
+            let g: UInt8 = UInt8((sumG / n * 30 + 245 * 70) / 100)
+            let b: UInt8 = UInt8((sumB / n * 30 + 245 * 70) / 100)
+            f.set(x, y, r, g, b)
+        }
+    }
+    var s: UInt32 = 77
+    for c in 0..<10 {
+        s = s &* 1_103_515_245 &+ 12_345
+        let cx: Int = 14 + c * 9 + Int(s >> 28) % 6
+        let cy: Int = 14 + Int((s >> 20) & 7)
+        f.fill(cx, 14, 2, 10, 20, 20, 20)
+        f.fill(14 + c * 9, cy, 7, 2, 20, 20, 20)
+    }
+    f.fill(0, bar - 1, w, 1, 200, 200, 200)
+    return f
+}
+
+/// 固定渐变背景：浅色像素按行号做纵向渐变重绘。
+private func fixedGradientFrame(_ clean: EffectRaster) -> EffectRaster {
+    var f: EffectRaster = clean
+    let w: Int = effectsWidth
+    for y in 0..<f.height {
+        for x in 0..<w where f.lum(x, y) >= 200 {
+            let t: Double = Double(y) / Double(f.height)
+            let r: UInt8 = UInt8(205 + 40 * t)
+            let g: UInt8 = UInt8(215 + 30 * t)
+            f.set(x, y, r, g, 250)
+        }
+    }
+    return f
+}
+
 private func effectScenarios() -> [EffectScenario] {
     let article = effectArticle(), vp = effectsViewport, w = effectsWidth
     let maxO = article.height - vp
@@ -207,34 +257,11 @@ private func effectScenarios() -> [EffectScenario] {
     }
 
     // 半透明毛玻璃顶栏：正文从下面经过，顶栏颜色跟着变，顶栏上的字不动
-    list.append(EffectScenario(name: "毛玻璃顶栏（快速甩动）", page: article, offsets: fast) { _, _, clean in
-        var f = clean
-        let bar = 40
-        for y in 0..<bar { for x in 0..<w {
-            var acc = (0, 0, 0), n = 0
-            for dy in -2...2 { for dx in -2...2 {
-                let k = clean.i(min(w - 1, max(0, x + dx)), min(clean.height - 1, max(0, y + dy)))
-                acc.0 += Int(clean.px[k]); acc.1 += Int(clean.px[k + 1]); acc.2 += Int(clean.px[k + 2]); n += 1
-            } }
-            f.set(x, y, UInt8((acc.0 / n * 30 + 245 * 70) / 100), UInt8((acc.1 / n * 30 + 245 * 70) / 100), UInt8((acc.2 / n * 30 + 245 * 70) / 100))
-        } }
-        var s: UInt32 = 77
-        for c in 0..<10 {
-            s = s &* 1_103_515_245 &+ 12_345
-            f.fill(14 + c * 9 + Int(s >> 28) % 6, 14, 2, 10, 20, 20, 20); f.fill(14 + c * 9, 14 + Int((s >> 20) & 7), 7, 2, 20, 20, 20)
-        }
-        f.fill(0, bar - 1, w, 1, 200, 200, 200)
-        return f
-    })
+    list.append(EffectScenario(name: "毛玻璃顶栏（快速甩动）", page: article, offsets: fast,
+                               frame: { _, _, clean in frostedHeaderFrame(clean) }))
     // 固定渐变背景（background-attachment: fixed）：字跟着滚，底色不动
-    list.append(EffectScenario(name: "固定渐变背景（快速甩动）", page: article, offsets: fast, frame: { _, _, clean in
-        var f = clean
-        for y in 0..<f.height { for x in 0..<w where f.lum(x, y) >= 200 {
-            let t = Double(y) / Double(f.height)
-            f.set(x, y, UInt8(205 + 40 * t), UInt8(215 + 30 * t), 250)
-        } }
-        return f
-    }, textMask: true))
+    list.append(EffectScenario(name: "固定渐变背景（快速甩动）", page: article, offsets: fast,
+                               frame: { _, _, clean in fixedGradientFrame(clean) }, textMask: true))
     // 正在播放的视频：画面每帧都变
     let videoRows = 520..<632, videoCols = 40..<240
     both("正在播放的视频", dontCare: [(videoRows, videoCols)]) { i, o, clean in

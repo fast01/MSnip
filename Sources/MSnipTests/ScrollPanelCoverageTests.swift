@@ -225,11 +225,17 @@ private func testPanelFromFooter() {
         check(out.matches(page, columns: rail..<w), "侧栏旁的全部正文应保留，步长 \(step)")
     }
     // 从中段折返时，某一端可能已经截完，目录才在另一端得到确认。起步第一帧含整行高亮。
-    let down = Array(stride(from: 200, to: last, by: 173)) + [last]
-    let up = Array(stride(from: last - 200, to: 0, by: -173)) + [0]
-    let turns = [[127, 0] + down, [last - 110, last] + up, [306, 118, 0] + down,
-                 [822, 626, 445, 255, 109, 0] + down, [822, 1005, 1205, 1410, last] + up,
-                 [1116, 1275, 1481, last] + up, [611, 830, 1010, 1220, 1420, 1610, last] + up]
+    let down: [Int] = Array(stride(from: 200, to: last, by: 173)) + [last]
+    let up: [Int] = Array(stride(from: last - 200, to: 0, by: -173)) + [0]
+    let turns: [[Int]] = [
+        [127, 0] + down,
+        [last - 110, last] + up,
+        [306, 118, 0] + down,
+        [822, 626, 445, 255, 109, 0] + down,
+        [822, 1005, 1205, 1410, last] + up,
+        [1116, 1275, 1481, last] + up,
+        [611, 830, 1010, 1220, 1420, 1610, last] + up
+    ]
     for (i, offsets) in turns.enumerated() {
         let s = BidirectionalScrollStitcher()
         for (index, y) in offsets.enumerated() {

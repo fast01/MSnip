@@ -92,21 +92,45 @@ public enum SelectionBubblePlacement {
         bubbleSize size: CGSize = CGSize(width: 24, height: 24),
         margin: CGFloat = 8,
         selection: CGRect? = nil,
-        anchor: SelectionBubbleAnchor = .topCenter,
+        anchor: SelectionBubbleAnchor? = nil,
         offset: CGFloat = SelectionBubblePlacement.defaultOffset
     ) -> CGRect {
         let screen = vf.insetBy(dx: margin, dy: margin)
-        let gap = min(max(0, offset), max(0, min(screen.width, screen.height) * 0.5 - size.height))
         var x: CGFloat
         var y: CGFloat
-        switch anchor {
-        case .topLeading, .bottomLeading:   x = cursor.x - gap - size.width
-        case .topTrailing, .bottomTrailing: x = cursor.x + gap
-        case .topCenter, .bottomCenter:     x = cursor.x - size.width * 0.5
-        }
-        switch anchor {
-        case .topLeading, .topCenter, .topTrailing:     y = cursor.y + gap
-        case .bottomLeading, .bottomCenter, .bottomTrailing: y = cursor.y - gap - size.height
+        if let anchor {
+            let gap = min(max(0, offset), max(0, min(screen.width, screen.height) * 0.5 - size.height))
+            switch anchor {
+            case .topLeading, .bottomLeading:   x = cursor.x - gap - size.width
+            case .topTrailing, .bottomTrailing: x = cursor.x + gap
+            case .topCenter, .bottomCenter:     x = cursor.x - size.width * 0.5
+            }
+            switch anchor {
+            case .topLeading, .topCenter, .topTrailing: y = cursor.y + gap
+            case .bottomLeading, .bottomCenter, .bottomTrailing: y = cursor.y - gap - size.height
+            }
+            // 贴边翻转：一侧放不下就换到光标另一侧，仍放不下再由末尾 clamp 兜底。
+            switch anchor {
+            case .topLeading, .bottomLeading:
+                if x < screen.minX { x = cursor.x + gap }
+            case .topTrailing, .bottomTrailing:
+                if x + size.width > screen.maxX { x = cursor.x - gap - size.width }
+            case .topCenter, .bottomCenter:
+                break
+            }
+            switch anchor {
+            case .topLeading, .topCenter, .topTrailing:
+                if y + size.height > screen.maxY { y = cursor.y - gap - size.height }
+            case .bottomLeading, .bottomCenter, .bottomTrailing:
+                if y < screen.minY { y = cursor.y + gap }
+            }
+        } else {
+            // 未指定方位：保持原有自动行为（宽条居中 +10，窄标右偏 +8/+6），贴边翻转。
+            let wide = size.width > 40
+            x = wide ? cursor.x - size.width * 0.5 : cursor.x + 8
+            if !wide && x + size.width > screen.maxX { x = cursor.x - 8 - size.width }
+            y = cursor.y + (wide ? 10 : 6)
+            if y + size.height > screen.maxY { y = cursor.y - (wide ? 12 : 8) - size.height }
         }
 
         if let selection, !selection.isEmpty, !selection.isInfinite,
