@@ -14,10 +14,9 @@ concurrency:
 
 jobs:
   build:
-    # 用 x86_64 的 macos-15 runner：arm64 macOS runner 容量紧张、常排队超时；
-    # x86_64 runner 更好分配，交叉编译 arm64 不受宿主架构影响。
-    # 15.x 默认 Xcode 16 编不了 NSGlassEffectView，需切到 Xcode 26 SDK（与 release-tests 的 macos-15 分支一致）。
-    runs-on: macos-15-intel
+    # 用 macos-26（与上游 ci.yml 临时切换一致）：镜像带更新的 Xcode 26.x（26.6），
+    # 旧 26.0.1 / 26.3 的 arm64 包会顶到 bundle.sh 的 3686 KB 体积红线。
+    runs-on: macos-26
     steps:
       - uses: actions/checkout@v4
 
