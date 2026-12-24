@@ -21,12 +21,15 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Select Xcode 26 SDK
+      - name: Select newest Xcode 26 SDK
         run: |
+          # 取最新 26.x：26.0.1 的代码生成比 27.x 略大，可能顶到 bundle.sh 的体积红线。
+          shopt -s nullglob
           xcodes=(/Applications/Xcode_26*.app)
-          if [ -n "${xcodes[0]}" ] && [ -d "${xcodes[0]}" ]; then
-            echo "DEVELOPER_DIR=${xcodes[0]}/Contents/Developer" >> "$GITHUB_ENV"
-            echo "Using ${xcodes[0]}"
+          if [ ${#xcodes[@]} -gt 0 ]; then
+            newest="$(printf '%s\n' "${xcodes[@]}" | sort -V | tail -1)"
+            echo "DEVELOPER_DIR=${newest}/Contents/Developer" >> "$GITHUB_ENV"
+            echo "Using ${newest}"
           else
             echo "No Xcode 26 found; using default toolchain"
           fi
