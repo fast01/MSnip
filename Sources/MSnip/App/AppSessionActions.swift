@@ -156,6 +156,7 @@ extension AppController {
             let saved = self.config.save()
             w?.appConfigSaveFailed = !saved
             SmartClipboardProjectionManager.shared.isAdaptiveEnabled = self.config.terminalPasteAdaptEnabled
+            SmartClipboardProjectionManager.shared.filenameTemplate = self.config.filenameTemplate
             ToastHUD.configuredDurationSeconds = self.config.toastDurationSeconds
             if self.config.showMenuBarIcon != oldShowMenuBarIcon {
                 self.applyMenuBarIconVisibility(announce: true)
