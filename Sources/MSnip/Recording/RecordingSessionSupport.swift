@@ -8,12 +8,14 @@ enum RecordingAutoStopReason {
     case lowDisk
     case systemSleep
     case streamInterrupted
+    case timeLimit
 
     func savedNotice(for format: RecordingFormat) -> String {
         switch self {
         case .lowDisk:           return L("磁盘空间不足，已自动保存 %@", format.badgeTitle)
         case .systemSleep:       return L("系统即将休眠，已自动保存 %@", format.badgeTitle)
         case .streamInterrupted: return L("录屏中断，已自动保存 %@", format.badgeTitle)
+        case .timeLimit:         return L("已达到录制时长上限，已自动结束并复制 %@", format.badgeTitle)
         }
     }
 }
@@ -66,7 +68,8 @@ extension RegionRecordingSession {
     func checkRecordingLimitsAndDisk(duration: TimeInterval) {
         let fmt = controlBar.format
         if let limit = recordingOptions.maxDurationSeconds(for: fmt), duration >= limit {
-            finalizeRecording(saveMode: .copy)
+            MSnipLog.info(.recording, "Recording reached duration limit (\(Int(limit))s); auto-stopping \(fmt.rawValue)")
+            finalizeRecording(saveMode: .copy, autoStop: .timeLimit)
             return
         }
         guard fmt == .mp4, let enc = encoder else { return }
@@ -148,7 +151,7 @@ extension RegionRecordingSession {
         case .copy: break
         }
         ClipboardAndSave.copyMediaFileToClipboard(fileURL: url)
-        complete(url, .copied)
+        complete(url, .copied, autoStop?.savedNotice(for: format))
     }
 
     private func recoverRecording(_ url: URL) -> URL {

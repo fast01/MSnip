@@ -5,7 +5,7 @@ import MSnipCore
 import QuartzCore
 
 /// 陶瓷白立体悬浮通知卡片 HUD：
-/// - 位于屏幕底部居中黄金视线区（Dock 上方），上滑回弹入场，不遮挡顶部标签栏与标题栏；
+/// - 默认位于屏幕右下角（避开顶部标签栏与主内容区），从右侧滑入回弹；带定位点时可跟随指定位置；
 /// - 快存通知内置真实截图缩略图预览、底部倒计时细进度条（悬停自动暂停）与首击直达访达按钮。
 @MainActor
 enum ToastHUD {
@@ -263,12 +263,13 @@ enum ToastHUD {
             let y = (prefY + size.height <= vf.maxY) ? prefY : max(vf.minY + 6, round(anchor.y - size.height - 18))
             targetFrame = NSRect(x: x, y: y, width: size.width, height: size.height)
         } else {
-            let x = round(vf.midX - size.width * 0.5)
-            let y = round(vf.minY + max(40, min(68, vf.height * 0.055)))
+            // 默认轻提示：屏幕右下角（可见区域内距 8pt，卡片自身另有透明投影留白），不遮挡底部 Dock 与主内容区
+            let x = round(vf.maxX - size.width - 8)
+            let y = round(vf.minY + 8)
             targetFrame = NSRect(x: x, y: y, width: size.width, height: size.height)
         }
 
-        let startFrame = (screenPoint == nil) ? targetFrame.offsetBy(dx: 0, dy: -18) : targetFrame
+        let startFrame = (screenPoint == nil) ? targetFrame.offsetBy(dx: 16, dy: 0) : targetFrame
         activeTargetFrame = targetFrame
         isHovering = false
         let panel = makePanel(frame: startFrame, interactive: interactive)
@@ -335,7 +336,7 @@ enum ToastHUD {
                 NSAnimationContext.runAnimationGroup { ctx in
                     ctx.duration = 0.20
                     current.animator().alphaValue = 0.0
-                    current.animator().setFrame(activeTargetFrame.offsetBy(dx: 0, dy: -10), display: true)
+                    current.animator().setFrame(activeTargetFrame.offsetBy(dx: 16, dy: 0), display: true)
                 } completionHandler: {
                     MainActor.assumeIsolated {
                         if activePanel === panel, !isHovering { panel.orderOut(nil); activePanel = nil; activeCard = nil }

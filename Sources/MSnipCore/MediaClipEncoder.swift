@@ -19,6 +19,12 @@ public enum RecordingFormat: String, CaseIterable, Codable, Sendable {
         }
     }
 
+    /// GIF 时长上限的允许范围（秒）；MP4 不设时长上限。
+    public static let gifDurationRange: ClosedRange<Int> = 5...120
+    /// GIF 录制帧率的允许范围（fps）。
+    public static let gifFPSRange: ClosedRange<Int> = 6...20
+
+    /// 录制时长上限；GIF 默认 30 秒，可由 `RecordingOptions.gifMaxDurationSeconds` 自定义。
     public var maxDurationSeconds: TimeInterval {
         switch self {
         case .gif: return 30.0
@@ -674,6 +680,7 @@ public enum MP4AudioTrackMode: String, CaseIterable, Codable, Sendable {
 public struct RecordingOptions: Equatable, Codable, Sendable {
     public var gifFPS: Int = 12
     public var gifMaxLongSide: Int = 960
+    public var gifMaxDurationSeconds: Int = 30
     public var mp4FPS: Int = 30
     public var mp4FPSMode: MP4FrameRateMode = .fps30
     public var mp4Resolution: MP4ResolutionPreset = .high
@@ -685,6 +692,7 @@ public struct RecordingOptions: Equatable, Codable, Sendable {
     public init(
         gifFPS: Int = 12,
         gifMaxLongSide: Int = 960,
+        gifMaxDurationSeconds: Int = 30,
         mp4FPS: Int = 30,
         mp4FPSMode: MP4FrameRateMode = .fps30,
         mp4Resolution: MP4ResolutionPreset = .high,
@@ -695,6 +703,7 @@ public struct RecordingOptions: Equatable, Codable, Sendable {
     ) {
         self.gifFPS = gifFPS
         self.gifMaxLongSide = gifMaxLongSide
+        self.gifMaxDurationSeconds = gifMaxDurationSeconds
         self.mp4FPS = mp4FPS
         self.mp4FPSMode = mp4FPSMode
         self.mp4Resolution = mp4Resolution
@@ -705,13 +714,14 @@ public struct RecordingOptions: Equatable, Codable, Sendable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case gifFPS, gifMaxLongSide, mp4FPS, mp4FPSMode, mp4Resolution, mp4AudioTrackMode, showsCursor, captureSystemAudio, captureMicrophone
+        case gifFPS, gifMaxLongSide, gifMaxDurationSeconds, mp4FPS, mp4FPSMode, mp4Resolution, mp4AudioTrackMode, showsCursor, captureSystemAudio, captureMicrophone
     }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         gifFPS = try c.decodeIfPresent(Int.self, forKey: .gifFPS) ?? 12
         gifMaxLongSide = try c.decodeIfPresent(Int.self, forKey: .gifMaxLongSide) ?? 960
+        gifMaxDurationSeconds = Self.clampedGifDuration(try c.decodeIfPresent(Int.self, forKey: .gifMaxDurationSeconds) ?? 30)
         let legacyFPS = try c.decodeIfPresent(Int.self, forKey: .mp4FPS) ?? 30
         mp4FPS = legacyFPS
         mp4FPSMode = try c.decodeIfPresent(MP4FrameRateMode.self, forKey: .mp4FPSMode)
@@ -724,18 +734,26 @@ public struct RecordingOptions: Equatable, Codable, Sendable {
         captureMicrophone = try c.decodeIfPresent(Bool.self, forKey: .captureMicrophone) ?? false
     }
 
-    /// GIF 固定最长 30 秒防体积膨胀；MP4 默认不限时（由磁盘空间与休眠守卫后台兜底）
-    public func maxDurationSeconds(for format: RecordingFormat) -> TimeInterval? {
-        format == .gif ? RecordingFormat.gif.maxDurationSeconds : nil
+    public static func clampedGifDuration(_ seconds: Int) -> Int {
+        min(RecordingFormat.gifDurationRange.upperBound, max(RecordingFormat.gifDurationRange.lowerBound, seconds))
     }
 
-    public var clampedGifFPS: Int { min(20, max(6, gifFPS)) }
+    /// GIF 默认最长 30 秒（可由 `gifMaxDurationSeconds` 自定义，范围 5–120）；MP4 不限时（由磁盘空间与休眠守卫后台兜底）
+    public func maxDurationSeconds(for format: RecordingFormat) -> TimeInterval? {
+        format == .gif ? TimeInterval(Self.clampedGifDuration(gifMaxDurationSeconds)) : nil
+    }
+
+    public static func clampedGifFPS(_ fps: Int) -> Int {
+        min(RecordingFormat.gifFPSRange.upperBound, max(RecordingFormat.gifFPSRange.lowerBound, fps))
+    }
+
+    public var clampedGifFPS: Int { Self.clampedGifFPS(gifFPS) }
     public var clampedGifMaxLongSide: Int { min(1600, max(480, gifMaxLongSide)) }
     public var clampedMp4FPS: Int { min(120, max(15, mp4FPS)) }
 
-    /// 按 GIF 帧率动态计算 30 秒完整时长对应的最大帧数（避免 15fps 在第 24 秒静默截断）
+    /// 按 GIF 帧率与自定义时长动态计算最大帧数（避免帧数先于时长静默截断）
     public var maxGIFFrames: Int {
-        max(180, clampedGifFPS * Int(RecordingFormat.gif.maxDurationSeconds))
+        max(180, clampedGifFPS * Self.clampedGifDuration(gifMaxDurationSeconds))
     }
 
     /// 结合像素面积与目标帧率计算自适应 H.264 码率（30/60/120fps 逐级平滑拉升，兼顾锐利度与体积上限）

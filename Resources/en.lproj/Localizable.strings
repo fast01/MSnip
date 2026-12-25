@@ -226,7 +226,7 @@
 "设为保存目录" = "Use as Save Folder";
 "绑定快捷键 ›" = "Set Shortcuts ›";
 "录屏参数" = "Recording";
-"轻巧：10fps · 最长边 ≤720px｜标准：12fps · 最长边 ≤960px（默认）｜高清：15fps · 最长边 ≤1280px" = "Light: 10 fps · long edge ≤720 px | Standard: 12 fps · ≤960 px (default) | HD: 15 fps · ≤1280 px";
+"轻巧：10fps · 最长边 ≤720px｜标准：12fps · 最长边 ≤960px（默认）｜高清：15fps · 最长边 ≤1280px；切换档位会同时套用对应帧率" = "Light: 10 fps · long edge ≤720 px | Standard: 12 fps · ≤960 px (default) | HD: 15 fps · ≤1280 px; switching applies that preset's frame rate too";
 "GIF 清晰度与帧率" = "GIF quality";
 "轻巧·720px" = "Light·720px";
 "标准·960px" = "Std·960px";
@@ -237,6 +237,17 @@
 "MP4 录制帧率" = "MP4 frame rate";
 "原刷(%@)" = "Native (%@)";
 "录屏显示鼠标光标" = "Show pointer in recordings";
+"GIF 录制帧率" = "GIF frame rate";
+"fps" = "fps";
+"GIF 每秒帧数（6–20），数值越低文件越小；切换上方清晰度档位会同时套用该档帧率" = "GIF frames per second (6–20); lower values shrink the file. Switching the quality preset above also applies that preset's frame rate";
+"输入 6–20 的整数，回车或失焦保存" = "Enter an integer 6–20; press Return or click away to save";
+"减小 GIF 帧率" = "Decrease GIF frame rate";
+"增大 GIF 帧率" = "Increase GIF frame rate";
+"GIF 最长时长" = "Max GIF duration";
+"GIF 录制达到该时长后自动结束并复制；默认 30 秒，范围 5–120 秒，时长越长文件越大" = "GIF recording stops and copies automatically at this length; default 30s, range 5–120s. Longer clips make larger files";
+"输入 5–120 的整数秒，回车或失焦保存" = "Enter whole seconds 5–120; press Return or click away to save";
+"减小 GIF 最长时长" = "Decrease max GIF duration";
+"增大 GIF 最长时长" = "Increase max GIF duration";
 "仅对 MP4 生效（ScreenCaptureKit 原生内录系统声音，自动排除 MSnip 自身提示音）" = "MP4 only (records system audio with ScreenCaptureKit, excluding MSnip's own sounds)";
 "MP4 录制系统音频" = "Record system audio (MP4)";
 "MP4 录制麦克风旁白" = "Record microphone narration (MP4)";
@@ -1102,6 +1113,7 @@
 "磁盘空间不足，已自动保存 %@" = "Low disk space. %@ auto-saved";
 "系统即将休眠，已自动保存 %@" = "Mac going to sleep. %@ auto-saved";
 "录屏中断，已自动保存 %@" = "Recording interrupted. %@ auto-saved";
+"已达到录制时长上限，已自动结束并复制 %@" = "Recording reached its time limit; ended and copied %@";
 "混音失败，已保留独立音轨" = "Mix failed. Tracks kept separate";
 "自动保存失败，请另存 %@" = "Auto-save failed. Save the %@ elsewhere";
 "自动保存失败，%@ 仍在临时目录，请尽快另存" = "Auto-save failed. Save the temporary %@ now";
@@ -1960,7 +1972,7 @@
 "减少历史截图数量" = "Decrease capture history limit";
 "增加历史截图数量" = "Increase capture history limit";
 "通知停留时间" = "Notification duration";
-"底部轻提示停留秒数（0–30），设为 0 仅静音日常提示，错误与权限提醒仍保留" = "Bottom toast duration (0–30s); set to 0 to mute routine toasts while keeping errors and alerts";
+"右下角轻提示停留秒数（0–30），设为 0 仅静音日常提示，错误与权限提醒仍保留" = "Bottom-right toast duration (0–30s); set to 0 to mute routine toasts while keeping errors and alerts";
 "秒" = "sec";
 "输入 0–30（支持小数如 1.5），回车或失焦保存" = "Enter 0–30 (decimals like 1.5 allowed); press Return or click away to save";
 "减少通知停留时间" = "Decrease notification duration";
