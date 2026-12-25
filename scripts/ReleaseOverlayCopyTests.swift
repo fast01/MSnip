@@ -53,7 +53,96 @@ enum ReleaseOverlayCopyTests {
         print("  ✓ 最近截图和暂存架预览、拖出待写入文件")
     }
 
+    private static func checkSelectionPlacement() {
+        let configured: [SelectionActionKind] = [.translate, .openLink, .openPath, .copy, .search, .pin, .polish, .explain, .speak, .shelf]
+        let text = "普通汉字"
+        let eight = SelectionActionResolver.resolvedActions(for: text, configured: configured)
+        let link = SelectionActionResolver.resolvedActions(for: "https://example.com", configured: [.openLink, .translate, .copy])
+        check(eight.count == 8 && link.count == 3 && link[0].isContextInjected, "普通汉字和链接的动作分组")
+        let pair: [SelectionResolvedAction] = [.standard(.translate), .standard(.copy)]
+        let rows: [[SelectionResolvedAction]] = [eight, Array(eight.dropLast()), pair, link,
+                                                Array(pair.reversed()), [.standard(.copy)], [.standard(.translate)]]
+        let screen = CGRect(x: -1000, y: -200, width: 1000, height: 800)
+        let multi = CGRect(x: -580, y: 200, width: 230, height: 110)
+        let positions: [(CGPoint, CGRect?, SelectionBubblePlacementMode, Bool)] = [
+            (CGPoint(x: -400, y: 302), multi, .above, true), (CGPoint(x: -400, y: 302), multi, .below, false),
+            (CGPoint(x: -400, y: 208), multi, .above, false), (CGPoint(x: -999, y: 557), nil, .above, false),
+            (CGPoint(x: -1, y: -155), nil, .below, true)
+        ]
+        for actions in rows {
+            var ordered = actions
+            if let i = ordered.firstIndex(of: .standard(.copy)) { ordered.insert(.copyMenu, at: i + 1) }
+            let collapsible = ordered.count > 1
+            for scale in [CGFloat(1), 2] {
+                let direct = SelectionActionBarView(actions: actions, selection: text, scale: scale)
+                let dot = SelectionActionBarView(actions: actions, selection: text, scale: scale, isCompactTrigger: collapsible)
+                check(direct.actions == ordered && dot.actions == [actions[0]] && dot.bounds.size == CGSize(width: 26, height: 26),
+                      "直接显示须保留配置顺序，收起时仅显示首项")
+                if collapsible {
+                    var requests = 0
+                    dot.onRequestExpand = { requests += 1 }
+                    dot.mouseEntered(with: NSEvent.enterExitEvent(with: .mouseEntered, location: CGPoint(x: 13, y: 13),
+                        modifierFlags: [], timestamp: 0, windowNumber: 0, context: nil, eventNumber: 0, trackingNumber: 0, userData: nil)!)
+                    check(requests == 1, "移入小图标未触发展开")
+                }
+                for (point, selection, mode, above) in positions {
+                    func frame(_ size: CGSize) -> CGRect {
+                        SelectionBubblePlacement.frame(near: point, screenVisibleFrame: screen, bubbleSize: size, selection: selection, mode: mode)
+                    }
+                    let full = frame(direct.bounds.size), saved = frame(dot.fullSize)
+                    let compact = SelectionBubblePlacement.compactFrame(in: saved)
+                    let bar = SelectionActionBarView(actions: actions, selection: text, scale: scale,
+                        expandedWidth: collapsible ? saved.width : nil,
+                        expandingLeft: SelectionBubblePlacement.expandsLeft(saved, near: point, screen: screen))
+                    let expanded = bar.expandedFrame(in: saved), primary = bar.primaryIndex
+                    check(full == saved && bar.bounds.size == full.size && expanded.contains(compact) && compact.size == dot.bounds.size
+                          && (actions == pair ? expanded.midY == full.midY : expanded == full)
+                          && compact.midX == full.midX && compact.midY == full.midY, "折叠、展开与直接显示位置不一致")
+                    check(screen.insetBy(dx: 8, dy: 8).contains(full.union(expanded)) && (above ? full.minY > point.y : full.maxY < point.y)
+                          && !(selection?.intersects(full) ?? false), "多行选区避让或副屏贴边翻转失败")
+                    let center = CGPoint(x: compact.midX - expanded.minX, y: bar.bounds.midY)
+                    check(bar.actions[primary] == actions[0] && bar.slotRects[primary].contains(center), "原地点击未命中首项")
+                    if actions == eight || actions == pair {
+                        check(abs(bar.iconRects[primary].midX - center.x) <= 0.5, "翻译图标偏离小图标中心")
+                    }
+                    checkSelectionSlots(bar, expected: ordered)
+                }
+            }
+        }
+        for x: CGFloat in [-400, -700] {
+            let textBox = CGRect(x: x, y: screen.minY, width: 100, height: screen.height)
+            let point = CGPoint(x: x + (x > screen.midX ? 90 : 10), y: screen.midY)
+            let size = SelectionActionBarView(actions: pair).bounds.size
+            let full = SelectionBubblePlacement.frame(near: point, screenVisibleFrame: screen, bubbleSize: size, selection: textBox)
+            let bar = SelectionActionBarView(actions: pair, expandedWidth: size.width,
+                expandingLeft: SelectionBubblePlacement.expandsLeft(full, near: point, screen: screen))
+            check(!bar.expandedFrame(in: full).intersects(textBox), "整屏高选区侧移后，复制下拉应向外展开")
+        }
+        print("  ✓ 划词工具条折叠、悬停展开和直接显示的定位与点击")
+    }
+
+    private static func checkSelectionSlots(_ bar: SelectionActionBarView, expected: [SelectionResolvedAction]) {
+        var fired: [SelectionResolvedAction] = []
+        bar.onTrigger = { action, _ in fired.append(action) }
+        for (i, slot) in bar.slotRects.enumerated() {
+            let action = bar.actions[i]
+            let widthOK = action == .copyMenu
+                ? slot.width == 18 && i > 0 && bar.actions[i - 1] == .standard(.copy) && bar.slotRects[i - 1].maxX == slot.minX
+                : (action == .standard(.copy) ? slot.width == 22 : slot.width >= 22)
+            check(widthOK && bar.bounds.contains(slot) && slot.height == bar.bounds.height
+                  && (i == 0 || bar.slotRects[i - 1].maxX <= slot.minX), "展开后的按钮热区被挤压、重叠或越界")
+            func mouse(_ type: NSEvent.EventType) -> NSEvent {
+                NSEvent.mouseEvent(with: type, location: bar.convert(CGPoint(x: slot.midX, y: slot.midY), to: nil),
+                    modifierFlags: [], timestamp: 0, windowNumber: 0, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!
+            }
+            bar.mouseDown(with: mouse(.leftMouseDown))
+            bar.mouseUp(with: mouse(.leftMouseUp))
+        }
+        check(fired == bar.actions && fired.count == expected.count && expected.allSatisfy(fired.contains), "展开后按钮点击错位或丢失")
+    }
+
     private static func checkSelectionActions() {
+        checkSelectionPlacement()
         let board = NSPasteboard.withUniqueName()
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let file = directory.appendingPathComponent("shelf.json")
@@ -62,6 +151,12 @@ enum ReleaseOverlayCopyTests {
             try? FileManager.default.removeItem(at: directory)
         }
         let single = SelectionActionBarView(actions: [.standard(.copy)], selection: "one line\n").copyChoices
+        let tipAnchor = CGRect(x: 400, y: 400, width: 40, height: 28)
+        let tipVF = CGRect(x: 0, y: 0, width: 1200, height: 800)
+        let tipUp = FloatingTooltipHUD.placement(size: CGSize(width: 120, height: 48), anchor: tipAnchor, visibleFrame: tipVF, style: .callout, preferBelow: false)
+        let tipDown = FloatingTooltipHUD.placement(size: CGSize(width: 120, height: 48), anchor: tipAnchor, visibleFrame: tipVF, style: .callout, preferBelow: true)
+        check(tipUp.frame.minY > tipAnchor.maxY - 10 && tipDown.frame.maxY < tipAnchor.minY + 10,
+              "工具条在下方时悬停提示应优先朝下弹出，避免挡住选中文字")
         let raw = "第一段。\r\n\r\n第二段 👩‍💻"
         let multi = SelectionActionBarView(actions: [.standard(.copy)], selection: raw).copyChoices
         check(single.map(\.id) == ["append"] && multi.map(\.id) == ["append", "merge"], "单行、多行复制选项")
@@ -146,15 +241,24 @@ enum ReleaseOverlayCopyTests {
                                modifierFlags: [], timestamp: time, windowNumber: 0, context: nil,
                                eventNumber: 0, clickCount: 1, pressure: 1)!
         }
-        func keyDown(_ code: Int, flags: CGEventFlags, at time: TimeInterval, source: Int64) -> NSEvent {
-            let key = CGEvent(keyboardEventSource: nil, virtualKey: CGKeyCode(code), keyDown: true)!
+        func keyDown(_ code: Int, flags: CGEventFlags, at time: TimeInterval, source: Int64, privateSource: Bool = false) -> NSEvent {
+            let src = privateSource ? CGEventSource(stateID: .privateState) : nil
+            let key = CGEvent(keyboardEventSource: src, virtualKey: CGKeyCode(code), keyDown: true)!
             key.flags = flags
             key.timestamp = UInt64(time * 1_000_000_000)
             key.setIntegerValueField(.eventSourceUnixProcessID, value: source)
             return NSEvent(cgEvent: key)!
         }
-        func copy(at time: TimeInterval, source: Int64) -> NSEvent {
-            keyDown(kVK_ANSI_C, flags: .maskCommand, at: time, source: source)
+        func flagsChanged(_ code: Int, flags: CGEventFlags, at time: TimeInterval, source: Int64) -> NSEvent {
+            let ev = CGEvent(keyboardEventSource: nil, virtualKey: CGKeyCode(code), keyDown: flags.contains(.maskCommand))!
+            ev.type = .flagsChanged
+            ev.flags = flags
+            ev.timestamp = UInt64(time * 1_000_000_000)
+            ev.setIntegerValueField(.eventSourceUnixProcessID, value: source)
+            return NSEvent(cgEvent: ev)!
+        }
+        func copy(at time: TimeInterval, source: Int64, privateSource: Bool = false) -> NSEvent {
+            keyDown(kVK_ANSI_C, flags: .maskCommand, at: time, source: source, privateSource: privateSource)
         }
         func drag(_ x: CGFloat, _ y: CGFloat, to newX: CGFloat, _ newY: CGFloat, ending time: TimeInterval) {
             view.mouseDown(with: mouse(.leftMouseDown, x, y, time - 0.2))
@@ -224,6 +328,79 @@ enum ReleaseOverlayCopyTests {
         view.keyDown(with: copy(at: 16, source: external))
         check(copied.isEmpty && view.isEditingText, "编辑文字时复制不应结束截图")
         view.cancelTextEditing()
+
+        // 私有事件源与未按物理 ⌘ 的外部合成 ⌘C 均应拦截；物理 ⌘ 按住时，同 PID 改键工具转发的 flagsChanged + ⌘C 必须放行
+        drag(210, 200, to: 220, 210, ending: 17)
+        check(view.performKeyEquivalent(with: copy(at: 17.04, source: external, privateSource: true)) && copied.isEmpty,
+              "私有事件源的外部合成 ⌘C 应被拦截")
+        hardwareCommandDown = false
+        view.flagsChanged(with: flagsChanged(kVK_Command, flags: .maskCommand, at: 17.05, source: external))
+        check(view.performKeyEquivalent(with: copy(at: 17.06, source: external)) && copied.isEmpty,
+              "未按下物理 ⌘ 时，外部工具合成按下 ⌘ 后紧跟 ⌘C 应被拦截")
+        view.flagsChanged(with: flagsChanged(kVK_Command, flags: [], at: 17.07, source: external))
+        hardwareCommandDown = true
+        view.flagsChanged(with: flagsChanged(kVK_Command, flags: .maskCommand, at: 17.08, source: external))
+        check(view.performKeyEquivalent(with: copy(at: 17.09, source: external)) && copied.count == 1,
+              "物理 ⌘ 按住时，同 PID 改键工具转发的 flagsChanged 与 ⌘C 应立即放行")
+        view.flagsChanged(with: flagsChanged(kVK_Command, flags: [], at: 17.10, source: external))
+        hardwareCommandDown = false
+        copied.removeAll()
+
+        // 标注绘制、移动、缩放与擦除拖拽后均应屏蔽外部 ⌘C，且不得误复制选中标注
+        view.selection = CGRect(x: 100, y: 100, width: 320, height: 220)
+        view.activeTool = .rect
+        drag(140, 140, to: 240, 200, ending: 18)
+        check(view.doc.objects.count == 1 && view.selectedObjectIndex == 0, "矩形标注应已创建并选中")
+        view.copiedAnnotation = nil
+        check(view.performKeyEquivalent(with: copy(at: 18.04, source: external)) && copied.isEmpty && view.copiedAnnotation == nil,
+              "绘制标注松手后的外部 ⌘C 不应退出截图或复制标注")
+
+        view.activeTool = nil
+        drag(140, 170, to: 165, 185, ending: 19)
+        check(view.selectedObjectIndex == 0, "拖拽已有标注应保持选中态")
+        check(view.performKeyEquivalent(with: copy(at: 19.04, source: external)) && copied.isEmpty && view.copiedAnnotation == nil,
+              "移动标注松手后的外部 ⌘C 不应误复制标注图形")
+        check(view.performKeyEquivalent(with: copy(at: 19.05, source: 0)) && copied.isEmpty && view.copiedAnnotation != nil,
+              "选中标注时手动按 ⌘C 应正常复制标注图形")
+        view.copiedAnnotation = nil
+
+        if let handlePt = view.doc.objects[0].editableHandles().first?.point {
+            drag(handlePt.x, handlePt.y, to: handlePt.x + 15, handlePt.y + 10, ending: 20)
+            check(view.performKeyEquivalent(with: copy(at: 20.04, source: external)) && copied.isEmpty && view.copiedAnnotation == nil,
+                  "缩放标注松手后的外部 ⌘C 不应误复制标注或退出截图")
+        }
+
+        view.activeTool = .eraser
+        drag(150, 150, to: 260, 220, ending: 21)
+        check(view.performKeyEquivalent(with: copy(at: 21.04, source: external)) && copied.isEmpty,
+              "橡皮擦拖拽松手后的外部 ⌘C 应被拦截")
+        view.activeTool = nil
+
+        // 拖拽中途按 Esc 取消后再松开左键，仍应拦截随后的外部 ⌘C
+        view.mouseDown(with: mouse(.leftMouseDown, 150, 150, 22.0))
+        view.mouseDragged(with: mouse(.leftMouseDragged, 210, 190, 22.05))
+        view.keyDown(with: keyDown(kVK_Escape, flags: [], at: 22.08, source: 0))
+        view.mouseUp(with: mouse(.leftMouseUp, 210, 190, 22.1))
+        check(view.performKeyEquivalent(with: copy(at: 22.14, source: external)) && copied.isEmpty,
+              "拖拽中途 Esc 取消后再松手，外部 ⌘C 仍应被拦截")
+
+        // 经 OverlayWindow.sendEvent 派发的子视图（工具栏抓手等）拖拽松手后同样受保护
+        let hostWindow = OverlayWindow(screen: screen, contentView: view)
+        let gripInView = CGPoint(x: view.toolbar.frame.minX + 6, y: view.toolbar.frame.midY)
+        func winMouse(_ type: NSEvent.EventType, _ pt: CGPoint, _ time: TimeInterval) -> NSEvent {
+            NSEvent.mouseEvent(with: type, location: view.convert(pt, to: nil),
+                               modifierFlags: [], timestamp: time, windowNumber: hostWindow.windowNumber,
+                               context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!
+        }
+        hostWindow.sendEvent(winMouse(.leftMouseDown, gripInView, 23.0))
+        hostWindow.sendEvent(winMouse(.leftMouseDragged, CGPoint(x: gripInView.x + 24, y: gripInView.y + 8), 23.05))
+        hostWindow.sendEvent(winMouse(.leftMouseUp, CGPoint(x: gripInView.x + 24, y: gripInView.y + 8), 23.1))
+        check(view.performKeyEquivalent(with: copy(at: 23.14, source: external)) && copied.isEmpty,
+              "拖动覆盖层子视图松手后的外部 ⌘C 应被拦截")
+        check(view.performKeyEquivalent(with: copy(at: 23.15, source: 0)) && copied.count == 1,
+              "拖动覆盖层子视图松手后手动按 ⌘C 应正常导出")
+        hostWindow.contentView = nil
+
         view.barcodeScanTask?.cancel()
         view.clearSessionCallbacks()
         print("  ✓ 区域截图拖拽后的外部复制保护")

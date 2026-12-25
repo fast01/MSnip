@@ -68,7 +68,10 @@ public final class ReleaseInfo: Equatable, Sendable {
 
 /// 检查更新与应用内自更新的纯校验逻辑（零网络与全局状态，100% 可单测）
 public enum UpdateCheck {
+    public static let mirrorLatestReleaseAPI = URL(string: "https://msnip.online/dl/latest.json")!
     public static let latestReleaseAPI = URL(string: "https://api.github.com/repos/xy-tuoren/MSnip/releases/latest")!
+    /// 检查更新端点顺序：优先官网 Cloudflare 边缘缓存镜像，失败自动无缝回退 GitHub 官方 API
+    public static let releaseAPIEndpoints: [URL] = [mirrorLatestReleaseAPI, latestReleaseAPI]
     public static let repositoryPage = URL(string: "https://github.com/xy-tuoren/MSnip")!
     public static let releasesPage = URL(string: "https://github.com/xy-tuoren/MSnip/releases/latest")!
     public static let checkInterval: TimeInterval = 24 * 3600
@@ -234,6 +237,40 @@ public enum UpdateCheck {
         url.scheme == "https" && url.host == "github.com"
             && url.path.hasPrefix("/xy-tuoren/MSnip/releases/download/")
             && url.path.hasSuffix(".zip")
+    }
+
+    /// 将受信任的 GitHub 安装包直链映射为官网边缘镜像地址（严格限定 `v<数字>` 与 `arm64/x86_64` 命名）
+    public static func mirrorDownloadURL(for githubAssetURL: URL) -> URL? {
+        guard isTrustedAssetURL(githubAssetURL) else { return nil }
+        let prefix = "/xy-tuoren/MSnip/releases/download/"
+        let parts = githubAssetURL.path.dropFirst(prefix.count).split(separator: "/", omittingEmptySubsequences: false)
+        guard parts.count == 2 else { return nil }
+        let tag = String(parts[0]), name = String(parts[1])
+        guard tag.hasPrefix("v"), let ver = AppVersion(tag), tag == "v\(ver.description)",
+              name == "MSnip-\(tag)-macOS-arm64.zip" || name == "MSnip-\(tag)-macOS-x86_64.zip" else { return nil }
+        return URL(string: "https://msnip.online/dl/\(tag)/\(name)")
+    }
+
+    /// 返回安装包下载候选链：优先官网边缘加速镜像，失败或校验不通过时自动回退 GitHub 官方直链
+    public static func downloadCandidates(for asset: ReleaseAsset) -> [URL] {
+        guard let mirror = mirrorDownloadURL(for: asset.downloadURL), mirror != asset.downloadURL else {
+            return [asset.downloadURL]
+        }
+        return [mirror, asset.downloadURL]
+    }
+
+    /// 判断下载失败是否属于可自动重试 / 断点续传的瞬时网络错误
+    public static func isRetryableDownloadError(_ error: Error) -> Bool {
+        guard let urlError = error as? URLError else { return false }
+        switch urlError.code {
+        case .timedOut, .networkConnectionLost, .cannotConnectToHost, .cannotFindHost,
+             .dnsLookupFailed, .notConnectedToInternet, .secureConnectionFailed,
+             .cannotLoadFromNetwork, .internationalRoamingOff, .callIsActive,
+             .dataNotAllowed, .resourceUnavailable, .badServerResponse, .zeroByteResource:
+            return true
+        default:
+            return false
+        }
     }
 
     /// 解析 GitHub API 的 `"sha256:<64位十六进制>"` 摘要（严格校验长度与十六进制字符）

@@ -516,6 +516,9 @@ func testTranslationConfigAndModels() {
     // 11) 鼠标划词悬浮译标：手势过滤、文本有效性校验与贴边坐标计算
     check(SelectionGestureFilter.shouldInspect(dragDistance: 24, durationSeconds: 0.25, clickCount: 1, hasDisqualifyingModifiers: false),
           "正常拖选应触发选区嗅探")
+    check(SelectionGestureFilter.shouldInspect(dragDistance: 120, durationSeconds: 12.0, clickCount: 1, hasDisqualifyingModifiers: false)
+          && !SelectionGestureFilter.shouldInspect(dragDistance: 120, durationSeconds: 25.0, clickCount: 1, hasDisqualifyingModifiers: false),
+          "长段慢速拖选应放宽至 20 秒内，超时仍应拦截")
     check(!SelectionGestureFilter.shouldInspect(dragDistance: 2, durationSeconds: 0.1, clickCount: 1, hasDisqualifyingModifiers: false),
           "普通单击微小抖动不得误触发")
     check(SelectionGestureFilter.shouldInspect(dragDistance: 0, durationSeconds: 0.08, clickCount: 2, hasDisqualifyingModifiers: false),
@@ -525,15 +528,19 @@ func testTranslationConfigAndModels() {
     check(SelectionGestureFilter.isIgnoredChromeRole("AXScrollBar") && SelectionGestureFilter.isIgnoredChromeRole("AXButton")
           && !SelectionGestureFilter.isIgnoredChromeRole("AXStaticText"),
           "按钮与滚动条等界面控件角色应被排除，静态文本允许触发")
+    check(SelectionGestureFilter.trimmingTrailingLineSpaces(in: "  • 首行   \t\n    • 次行     \r\n   \n末行  ")
+          == "  • 首行\n    • 次行\r\n\n末行",
+          "终端网格行尾空格清理应去掉每行末尾空白并保留行首缩进与换行")
+    let maxLen = SelectionGestureFilter.maxBubbleSelectionLength
     check(SelectionGestureFilter.isValidBubbleSelection("Hello world")
           && SelectionGestureFilter.isValidBubbleSelection("划词翻译")
           && !SelectionGestureFilter.isValidBubbleSelection("   \n\t ")
           && SelectionGestureFilter.isValidBubbleSelection("  123456---  ")
           && !SelectionGestureFilter.isValidBubbleSelection("---")
-          && SelectionGestureFilter.isValidBubbleSelection(String(repeating: "0", count: 4000))
-          && !SelectionGestureFilter.isValidBubbleSelection(String(repeating: "0", count: 4001))
-          && !SelectionGestureFilter.isValidBubbleSelection(String(repeating: "a", count: 4001)),
-          "文字或数字选区去掉首尾空白后允许 1–4000 个字符")
+          && SelectionGestureFilter.isValidBubbleSelection(String(repeating: "0", count: maxLen))
+          && !SelectionGestureFilter.isValidBubbleSelection(String(repeating: "0", count: maxLen + 1))
+          && !SelectionGestureFilter.isValidBubbleSelection(String(repeating: "a", count: maxLen + 1)),
+          "文字或数字选区去掉首尾空白后允许 1–16000 个字符")
 
     let field = "A😀中文B"
     check(SelectionGestureFilter.selectedSubstring(in: field, range: NSRange(location: 1, length: 4)) == "😀中文",
@@ -545,12 +552,12 @@ func testTranslationConfigAndModels() {
 
     let vf = CGRect(x: 0, y: 0, width: 1440, height: 900)
     let normalBubble = SelectionBubblePlacement.frame(near: CGPoint(x: 500, y: 500), screenVisibleFrame: vf)
-    check(normalBubble.minX == 508 && normalBubble.minY == 506 && normalBubble.width == 24 && normalBubble.height == 24,
-          "正常位置应落在光标右上方且为 24×24")
+    check(normalBubble.midX == 500 && normalBubble.minY == 510 && normalBubble.size == CGSize(width: 26, height: 26),
+          "单一动作居中并使用实际的 26×26 图标")
     let topBubble = SelectionBubblePlacement.frame(near: CGPoint(x: 500, y: 885), screenVisibleFrame: vf)
     check(topBubble.maxY < 885 && topBubble.minY >= vf.minY + 8, "贴近屏幕顶边时悬浮译标应自动翻到光标下方")
     let rightBubble = SelectionBubblePlacement.frame(near: CGPoint(x: 1435, y: 500), screenVisibleFrame: vf)
-    check(rightBubble.maxX <= vf.maxX - 8, "贴近屏幕右缘时悬浮译标应折回光标左侧并不越界")
+    check(rightBubble.maxX == vf.maxX - 8, "贴近屏幕右缘时悬浮译标应内收至安全边距")
     check(SelectionGestureFilter.allowsOptionSelectionDrag(forBundleID: "com.mitchellh.ghostty")
           && SelectionGestureFilter.allowsOptionSelectionDrag(forBundleID: "com.todesktop.230313mzl4w4u92")
           && !SelectionGestureFilter.allowsOptionSelectionDrag(forBundleID: "com.apple.Safari"),

@@ -117,7 +117,7 @@ func testSelectionActionBar() {
     let baidu = SelectionSearchEngine.baidu.searchURL(for: "麦截")
     check(baidu?.absoluteString.hasPrefix("https://www.baidu.com/s?wd=") == true, "百度搜索 URL 应正确")
 
-    // 6) 多按钮胶囊居中贴边定位（28pt 高，不溢出屏幕且不破坏原有单标定位）
+    // 6) 多按钮胶囊居中贴边定位（28pt 高，不溢出屏幕）
     let vf = CGRect(x: 0, y: 0, width: 1440, height: 900)
     let barFrame = SelectionBubblePlacement.frame(near: CGPoint(x: 700, y: 500), screenVisibleFrame: vf, bubbleSize: CGSize(width: 120, height: 28))
     check(abs(barFrame.midX - 700) <= 1 && barFrame.minY > 500, "多按钮动作胶囊应在光标正上方居中浮出")
@@ -339,6 +339,20 @@ private func testSelectionTrigger() {
     check(step(word, .empty, final: false) == .retry && step(word, .empty) == .stop, "明确无选区不得触发复制")
     check(step(.unavailable, .unavailable, final: false) == .retry && step(.unavailable, .unavailable) == .fallback,
           "辅助功能确实不可用才允许进一步判断剪贴板")
+    func retry(_ first: Read, _ last: Read, terminal: Bool = true, clicks: Int = 1) -> SelectionBubbleStep {
+        SelectionGestureFilter.bubbleStep(before: .empty, after: last, clickCount: clicks,
+                                         differentElement: false, retrying: first, isTerminal: terminal)
+    }
+    for (first, last) in [(Read.empty, Read.empty), (.empty, .unavailable), (.unavailable, .empty)] {
+        check(retry(first, last) == .terminalCopy && retry(first, last, clicks: 2) == .terminalCopy,
+              "终端自绘选区拖选或双击只能被动接收本次自动复制")
+        check(retry(first, last, terminal: false) == .stop, "普通应用报告空选区不能借用剪贴板")
+    }
+    check(retry(.empty, word) == .show && retry(.unavailable, word) == .show, "终端迟报的原生选区优先")
+    check(retry(.unavailable, .unavailable) == .fallback, "终端两次都读不到选区时保留原有复制通道")
+    check(retry(.empty, .blocked) == .stop && retry(.blocked, .empty) == .stop
+          && retry(word, .empty) == .stop && retry(word, .unavailable) == .stop,
+          "受保护或旧选区消失不能认领自动复制")
     let changes = "12-17(+203) → 12-18(+32) → 12-19(+37)"
     for text in [changes, "0", "123", "1234", "123456", "#6", "#74", "2026/12/19", "18:30", "1.5.2",
                  "¥1,234.00", "-3.50%", "+86 138 0000 0000", "192.168.0.1:8080", "3+5=8", "１２３", "١٢٣", "①"] {
@@ -376,6 +390,52 @@ private func testSelectionTrigger() {
     let tall = CGRect(x: -860, y: -200, width: 90, height: 900)
     let side = place(CGPoint(x: -780, y: 2), tall)
     check(vf.contains(side) && !side.intersects(tall), "整屏窄列选区上下无空间时避到侧面")
+
+    // 位置（上方/下方）与小图标收起形态正交组合 + 悬停展开
+    let singleLine = CGRect(x: -540, y: 360, width: 180, height: 22)
+    let aboveSingle = SelectionBubblePlacement.frame(near: CGPoint(x: -370, y: 370), screenVisibleFrame: vf, bubbleSize: bar, selection: singleLine, mode: .above)
+    let belowSingle = SelectionBubblePlacement.frame(near: CGPoint(x: -370, y: 370), screenVisibleFrame: vf, bubbleSize: bar, selection: singleLine, mode: .below)
+    check(aboveSingle.minY > singleLine.maxY && belowSingle.maxY < singleLine.minY, "单行选区上方模式在上方，下方模式应落在选区正下方")
+    let belowUpward = SelectionBubblePlacement.frame(near: CGPoint(x: -442, y: 405), screenVisibleFrame: vf, bubbleSize: bar, selection: selection, mode: .below)
+    check(belowUpward.maxY < selection.minY, "下方模式即使从下往上拖选也应优先落在选区下方")
+    let belowNoSel = SelectionBubblePlacement.frame(near: CGPoint(x: -700, y: 300), screenVisibleFrame: vf, bubbleSize: bar, selection: nil, mode: .below)
+    check(belowNoSel.maxY < 300, "无字框时下方模式应落在光标正下方")
+    let bottomLine = CGRect(x: -540, y: -190, width: 180, height: 22)
+    let belowFlip = SelectionBubblePlacement.frame(near: CGPoint(x: -370, y: -180), screenVisibleFrame: vf, bubbleSize: bar, selection: bottomLine, mode: .below)
+    check(vf.contains(belowFlip) && belowFlip.minY > bottomLine.maxY, "下方模式贴近屏幕底边空间不足时自动翻回上方")
+
+    // 折叠态是已定位完整条的中心裁片，包括上下翻转、整屏窄列侧移及负坐标屏幕。
+    for frame in [upper, lower, flipped, side, aboveSingle, belowSingle, belowUpward, belowNoSel, belowFlip] {
+        let dot = SelectionBubblePlacement.compactFrame(in: frame)
+        check(dot.size == CGSize(width: 26, height: 26) && dot.midX == frame.midX && dot.midY == frame.midY
+              && frame.contains(dot), "折叠图标与完整条共用中心和选区避让结果")
+    }
+    for x in [vf.minX + 1, vf.maxX - 1] {
+        let f = place(CGPoint(x: x, y: 300), nil)
+        let dot = SelectionBubblePlacement.compactFrame(in: f)
+        check(dot.midX == f.midX && f.contains(dot) && vf.contains(f), "贴边内收以完整条宽度为准")
+    }
+    let rawOrder: [SelectionResolvedAction] = [
+        .openURL(URL(string: "https://example.com")!), .standard(.translate), .standard(.copy), .standard(.search), .standard(.pin)
+    ]
+    let centered = SelectionBubblePlacement.centeredExpansionOrder(for: rawOrder)
+    check(centered.actions[centered.primaryIndex] == rawOrder[0] && centered.primaryIndex == 2
+          && centered.actions == [rawOrder[4], rawOrder[2], rawOrder[0], rawOrder[1], rawOrder[3]],
+          "收起态首图标（最匹配上下文动作）展开后应居中，其余动作按优先级交替铺向两侧: \(centered)")
+    let twoCtxOrder: [SelectionResolvedAction] = [
+        .openFile(URL(fileURLWithPath: "/tmp/a.png"), isDirectory: false),
+        .pinImageFile(URL(fileURLWithPath: "/tmp/a.png")),
+        .standard(.translate), .standard(.copy)
+    ]
+    let centeredCtx = SelectionBubblePlacement.centeredExpansionOrder(for: twoCtxOrder)
+    check(centeredCtx.actions[centeredCtx.primaryIndex] == twoCtxOrder[0]
+          && centeredCtx.actions[centeredCtx.primaryIndex + 1] == twoCtxOrder[1],
+          "多个上下文动作展开后应保持紧邻在中央，避免拆散分隔线")
+    let eight: [SelectionResolvedAction] = [.standard(.translate), .standard(.copy), .standard(.search),
+        .standard(.pin), .standard(.polish), .standard(.explain), .standard(.speak), .standard(.shelf)]
+    let even = SelectionBubblePlacement.centeredExpansionOrder(for: eight)
+    check(even.actions[even.primaryIndex] == eight[0] && even.actions[even.primaryIndex - 1] == eight[1],
+          "偶数动作的复制下拉放到较短一侧，首动作居中")
 }
 
 private func testRelativePathActions() {

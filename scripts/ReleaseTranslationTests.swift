@@ -24,6 +24,7 @@ struct ReleaseTranslationTests {
                 guard all || CommandLine.arguments.contains("--translation") else { exit(0) }
                 try checkConfig()
                 checkWebSelection()
+                await checkTerminalSelection()
                 checkSpeechVoices()
                 checkDualPaneSpeech()
                 await checkInputReplacement()
@@ -106,6 +107,120 @@ struct ReleaseTranslationTests {
               SelectionAXReader.paragraphText("hello", markers: span(1, 6), query: { _, _ in nil }) == nil
         else { fail("网页选区失效时应保留原文") }
         print("  ✓ 网页选区正反向、容器起点、局部选择与查询失败回退")
+    }
+
+    /// 离屏模拟终端自行画高亮并复制。只操作独立剪贴板，不对真实应用发送事件。
+    static func checkTerminalSelection() async {
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        let terminal = "com.mitchellh.ghostty"
+        let text = "这是七个测试字"
+        let view = NSTextView(frame: NSRect(x: 0, y: 0, width: 320, height: 64))
+        view.string = text
+        let range = NSRange(location: 0, length: text.utf16.count)
+        view.setSelectedRange(NSRange(location: 0, length: 0))
+        view.layoutManager?.addTemporaryAttribute(.backgroundColor, value: NSColor.selectedTextBackgroundColor,
+                                                   forCharacterRange: range)
+        guard view.accessibilitySelectedTextRange().length == 0, view.accessibilitySelectedText()?.isEmpty != false
+        else { fail("仅画高亮时不应产生原生选区") }
+        func write(_ value: String, source: String? = nil) {
+            board.clearContents()
+            board.setString(value, forType: .string)
+            if let source { board.setString(source, forType: .init("org.nspasteboard.source")) }
+        }
+        write("old")
+        var down = board.changeCount
+        func read(_ release: Int, app: String? = nil) -> String? {
+            SelectionTextGrabber.terminalSelection(from: board, before: down, bundleID: app ?? terminal,
+                                                   passiveReleaseCount: release)
+        }
+        guard read(down) == nil, board.changeCount == down, board.string(forType: .string) == "old"
+        else { fail("空选区不得复制或使用旧剪贴板") }
+        // pbcopy 的 NSStringPboardType 经 AppKit 映射到纯文本 UTI。
+        let released = ProcessInfo.processInfo.systemUptime
+        let writer = Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(20))
+            let legacy = NSPasteboard.PasteboardType("NSStringPboardType")
+            board.declareTypes([legacy], owner: nil)
+            board.setString(text, forType: legacy)
+        }
+        guard await SelectionTextGrabber.waitForTerminalCopy(on: board, before: down, releasedAt: released)
+        else { fail("未接到松手后写入的文本") }
+        await writer.value
+        guard !(await SelectionTextGrabber.waitForTerminalCopy(on: board, before: down, releasedAt: released - 1))
+        else { fail("超时手势不能认领剪贴板") }
+        let written = board.changeCount
+        guard read(down) == text, read(written) == nil, read(down, app: "com.apple.Safari") == nil,
+              board.changeCount == written, board.string(forType: .string) == text
+        else { fail("只认终端松手后写入的单项纯文本，且不得改写剪贴板") }
+        let task = Task { @MainActor in read(down) }
+        task.cancel()
+        guard await task.value == nil else { fail("已取消的手势不能认领剪贴板") }
+        write("newer")
+        guard read(down) == nil else { fail("单次路径不能接受连续两次写入") }
+        // 真机普通拖选和双击分别在松手后约 14→25ms、14→21ms 写入。先提供第一笔，
+        // 在第一次等待让出主线程后再写第二笔，避免 CI 负载影响对第一笔的采样。
+        let lines = "这是七个测试字\n第二行"
+        func pair(_ second: String, gap: Int, source: String? = nil, type: String? = nil,
+                  current: Bool = true, firstMS: Int = 14, fillDelay: Int = 0) async -> String? {
+            let start = board.changeCount
+            write(lines)
+            let writer = Task { @MainActor in
+                try? await Task.sleep(for: .milliseconds(gap))
+                if fillDelay > 0 {
+                    board.clearContents()
+                    try? await Task.sleep(for: .milliseconds(fillDelay))
+                    board.setString(second, forType: .string)
+                } else { write(second, source: source) }
+                if let type { board.setData(Data(), forType: .init(type)) }
+            }
+            let value = await SelectionTextGrabber.repeatedTerminalCopy(on: board, before: start, bundleID: terminal,
+                releasedAt: ProcessInfo.processInfo.systemUptime - Double(firstMS) / 1000) { current }
+            await writer.value
+            guard board.changeCount == start + 2, board.string(forType: .string) == second
+            else { fail("被动核对不得改写或恢复剪贴板") }
+            return value
+        }
+        for gap in [7, 11, 12] {
+            guard await pair(lines, gap: gap) == lines else { fail("终端松手后同文双写未识别") }
+        }
+        guard await pair(lines, gap: 17, firstMS: 23, fillDelay: 5) == lines,
+              await pair(lines, gap: 8, firstMS: 45) == nil else { fail("只允许已核准首笔的第二次写入跨越 40ms") }
+        guard await pair("其他文字", gap: 7) == nil, await pair(lines, gap: 7, source: "another.app") == nil,
+              await pair(lines, gap: 7, type: "org.nspasteboard.ConcealedType") == nil,
+              await pair(lines, gap: 7, type: "public.rtf") == nil, await pair(lines, gap: 7, current: false) == nil,
+              await pair(lines, gap: 60) == nil else { fail("文字、来源、类型、焦点或时序不符也接受了双写") }
+        let missed = board.changeCount
+        write(lines); write(lines)
+        guard await SelectionTextGrabber.repeatedTerminalCopy(on: board, before: missed, bundleID: terminal,
+            releasedAt: ProcessInfo.processInfo.systemUptime, isCurrent: { true }) == nil
+        else { fail("漏采第一笔后不能猜测双写的是同一段文字") }
+        let cancelled = Task { @MainActor in await pair(lines, gap: 7) }
+        cancelled.cancel()
+        guard await cancelled.value == nil else { fail("已经取消仍接收终端双写") }
+        down = board.changeCount
+        write(text, source: "some.other.app")
+        guard read(down) == nil else { fail("不能接受其他应用的复制") }
+        down = board.changeCount
+        write(text, source: terminal)
+        guard read(board.changeCount) == text else { fail("松手回调前已写入的同源文本") }
+        for type in ["org.nspasteboard.ConcealedType", "org.nspasteboard.TransientType", "public.jpeg"] {
+            down = board.changeCount
+            write(text)
+            board.setData(Data(), forType: .init(type))
+            guard read(down) == nil else { fail("不能接受受保护或混合格式的剪贴板") }
+        }
+        down = board.changeCount
+        board.clearContents()
+        board.writeObjects(["one" as NSString, "two" as NSString])
+        guard read(down) == nil else { fail("不能拼接多个剪贴板项目") }
+        down = board.changeCount
+        board.clearContents()
+        board.setData(text.data(using: .utf16LittleEndian), forType: .init("public.utf16-plain-text"))
+        guard read(down) == text else { fail("应接受同一项文本的等价编码") }
+        view.setSelectedRange(range)
+        guard view.accessibilitySelectedText() == text else { fail("原生选区应返回原文") }
+        print("  ✓ 终端自绘高亮、原生选区、单次自动复制、同文双写及来源、时序和隐私保护")
     }
 
     /// 使用本机可用声音与独立的内存偏好，只构造朗读请求，不播放、不下载或更改系统设置。
