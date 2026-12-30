@@ -83,7 +83,7 @@ echo "==> [2/4] 构建 $([ "$RELEASE" = "1" ] && echo Release || echo Debug) 二
 rm -rf "$DIST_DIR" 2>/dev/null || true
 mkdir -p "$MACOS_DIR" "$RES_DIR"
 
-BUILD_FLAGS=(--product "$APP_NAME")
+BUILD_FLAGS=(--disable-sandbox --product "$APP_NAME")
 if [ "$RELEASE" = "1" ]; then
     # 与 bundle.sh 相同的 release 瘦身优化（-Osize / 反射裁剪 / 跨模块优化 / LLVM 合并等）。
     # 关键区别：这些标志单独/组合都不会产生空 __LINKEDIT；真正踩坑的是 bundle.sh 里的完整 strip。
