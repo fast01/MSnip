@@ -431,7 +431,7 @@ public enum SelectionActionResolver {
     static func splitSourceLocation(_ path: String) -> (path: String, location: String) {
         // :行、:行:列、:起始行-结束行、#L起始行[-L结束行]。保留原后缀供候选列表显示。
         guard path.contains(":") || path.contains("#"),
-              let suffix = path.range(of: #"(?i)(?:#L[0-9]+(?:-L?[0-9]+)?|:[0-9]+(?:[:-][0-9]+)?)\z"#,
+              let suffix = path.range(of: #"(?:#[Ll][0-9]+(?:-[Ll]?[0-9]+)?|:[0-9]+(?:[:-][0-9]+)?)\z"#,
                                       options: .regularExpression) else { return (path, "") }
         return (String(path[..<suffix.lowerBound]), String(path[suffix]))
     }

@@ -639,7 +639,7 @@
 
 /* MSnipCore/HotKeyConflictModels.swift */
 "系统实测" = "System (live)";
-"配置实测" = "App config (live)";
+"配置实测" = "Live config";
 "默认参考" = "Default";
 "键盘聚焦菜单栏" = "Move focus to the menu bar";
 "键盘聚焦程序坞" = "Move focus to the Dock";

@@ -4,6 +4,17 @@ import Carbon
 import MSnipCore
 
 extension DebugSettingsPersistenceAudit {
+    /// 排入主队列哨兵并驱动主 RunLoop 直至哨兵执行，避免本机嵌套 RunLoop 下固定等待不足导致审计偶发失败。
+    private static func drainMainQueue() {
+        final class Flag { var done = false }
+        let flag = Flag()
+        DispatchQueue.main.async { flag.done = true }
+        let deadline = Date(timeIntervalSinceNow: 2.0)
+        while !flag.done && Date() < deadline {
+            RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.02))
+        }
+    }
+
     /// 真实路由，系统端口与 Carbon 注册由内存驱动，不能影响本机热键。
     static func auditHotKeyFallback() -> [String] {
         var receive: InputEventTap.Receiver?
@@ -39,7 +50,7 @@ extension DebugSettingsPersistenceAudit {
         permitted = false
         _ = down(.tapDisabledByTimeout, key)
         guard !down(.keyDown, key) else { return ["Disabled tap consumed a key"] }
-        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.03))
+        drainMainQueue()
         guard triggered == [.capture], !manager.isPriorityTapActive,
               carbon == binding, manager.failedActions == [.capture] else {
             return ["Hotkey must fall back to Carbon and report a conflicting binding"]
@@ -51,7 +62,7 @@ extension DebugSettingsPersistenceAudit {
             return ["Reauthorization must restore priority hotkeys exactly once"]
         }
         _ = restored(.tapDisabledByUserInput, key)
-        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.03))
+        drainMainQueue()
         manager.apply(config: config)
         guard manager.isTapSuspended, !manager.isPriorityTapActive, installations == 2 else {
             return ["Reapplying settings restored a tap disabled by the user"]
@@ -104,10 +115,10 @@ extension DebugSettingsPersistenceAudit {
         for event in interrupts {
             guard press(), press(event) else { return ["Modifier tap consumed an input event"] }
         }
-        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.03))
+        drainMainQueue()
         guard triggered.isEmpty, tap.isActive else { return ["Interrupted modifier taps must cancel without stopping the tap"] }
         guard press(), press() else { return ["Clean modifier taps must pass through"] }
-        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.03))
+        drainMainQueue()
         guard triggered == [.textTranslate] else { return ["A clean modifier double tap must dispatch once"] }
 
         canPost = true
@@ -125,7 +136,7 @@ extension DebugSettingsPersistenceAudit {
               !combo.receive(.keyDown, key), combo.receive(.keyDown, key) else {
             return ["Double shortcuts must consume only the second press"]
         }
-        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.03))
+        drainMainQueue()
         guard triggered == [.textTranslate, .capture, .capture] else { return ["Missing or duplicate active hotkey"] }
         config.setGlobalCombo(single, for: .capture)
         manager.apply(config: config)
