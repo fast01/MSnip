@@ -56,6 +56,30 @@ public struct AnnotationDocument: Sendable {
         objects.append(annotation)
     }
 
+    /// 截图和图片编辑共用。保留原标注的身份和引导线，空白输入删除旧文字，整次编辑可一步撤销。
+    public mutating func commitText(_ raw: String, at origin: CGPoint, tail: CGPoint?,
+                                    style: AnnotationStyle, replacing index: Int?) -> Int? {
+        if let index {
+            guard objects.indices.contains(index), case .text = objects[index].payload else { return nil }
+        }
+        let content = raw.trimmed
+        guard !content.isEmpty else {
+            if let index { remove(at: index) }
+            return nil
+        }
+        let size = AnnotationRenderer.measureText(content, fontSize: style.fontSize, capsule: style.textCapsule)
+        let text = AnnotationPayload.text(origin: origin, content: content, measuredSize: size, tail: tail)
+        if let index {
+            modifyWithHistory(at: index) {
+                $0.style = style
+                $0.payload = text
+            }
+            return index
+        }
+        append(Annotation(payload: text, style: style))
+        return objects.indices.last
+    }
+
     /// 原地修改指定下标对象（用于连续拖拽中，需外层包裹 `beginTransaction` / `commitTransaction`）
     public mutating func updateWithoutHistory(at index: Int, _ body: (inout Annotation) -> Void) {
         guard objects.indices.contains(index) else { return }
@@ -152,11 +176,10 @@ public struct AnnotationDocument: Sendable {
     public mutating func appendRedactionBoxes(
         _ normBoxes: [CGRect],
         in area: CGRect,
-        useBlur: Bool,
+        tool: ToolKind,
         style: AnnotationStyle
     ) {
-        guard !normBoxes.isEmpty else { return }
-        beginTransaction()
+        guard tool.isRedaction, !normBoxes.isEmpty else { return }
         var next = objects
         for nb in normBoxes {
             let r = CGRect(
@@ -166,9 +189,12 @@ public struct AnnotationDocument: Sendable {
                 height: nb.height * area.height
             ).insetBy(dx: -3, dy: -2).intersection(area)
             if r.width >= 4, r.height >= 4 {
-                next.append(Annotation(payload: useBlur ? .gaussianBlur(r) : .mosaic(r), style: style))
+                next.append(Annotation.makeDraft(tool: tool, from: r.origin, to: CGPoint(x: r.maxX, y: r.maxY),
+                                                 shift: false, style: style, limit: area, nextStepNumber: 1))
             }
         }
+        guard next.count > objects.count else { return }
+        beginTransaction()
         replaceObjectsWithoutHistory(next)
         commitTransaction(changed: true)
     }

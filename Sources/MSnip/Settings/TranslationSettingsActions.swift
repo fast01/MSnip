@@ -31,18 +31,9 @@ extension TranslationSettingsWindow {
     func loadSelectedProfileIntoForm() {
         guard draft.profiles.indices.contains(selectedIndex) else { return }
         let p = draft.profiles[selectedIndex]
-        detailHeaderTitle.setTextWithTooltip(p.displayName)
-        detailHeaderSubtitle.setTextWithTooltip(makeSubtitle(for: p))
+        cancelProfileRequests()
+        syncProfileStatus(p)
         nameField.stringValue = p.name
-
-        let isMain = (p.id == draft.activeProfileID)
-        setDefaultBtn.title = isMain ? L("使用中") : L("设为当前")
-        setDefaultBtn.symbolName = isMain ? "checkmark" : nil
-        setDefaultBtn.style = isMain ? .emeraldSoft : .subtle
-        setDefaultBtn.isEnabled = !isMain
-
-        testBtn.title = isMain ? L("测试连接") : L("测试并启用")
-
         if let kIdx = TranslationProviderKind.allCases.firstIndex(of: p.kind) { kindPill.selectedIndex = kIdx }
         if let pIdx = TranslationProviderKind.llmProtocolCases.firstIndex(of: p.kind) { llmProtocolPill.selectedIndex = pIdx }
         llmPresetPill.customDisplayTitle = LLMQuickPreset.match(endpoint: p.endpoint)?.shortName ?? L("自定义 / 中转站")
@@ -50,19 +41,20 @@ extension TranslationSettingsWindow {
         endpointField.stringValue = p.endpoint
         displayAPIKey(p.apiKey, revealed: formProfileID == p.id && isAPIKeyRevealed)
         modelField.stringValue = p.model
-        testStatusLabel.setTextWithTooltip("")
         updateFieldVisibility(for: p)
         formProfileID = p.id
     }
 
-    private func makeSubtitle(for p: TranslationProviderProfile) -> String {
+    private func makeSubtitle(for p: TranslationProviderProfile, issue: TranslationProfileUnreadyReason?) -> String {
         switch p.kind {
         case .appleNative: return L("macOS 内置神经网络 · 免费离线")
         case .googleFree:  return L("Google 翻译 · 免密钥直连")
         case .microsoft:   return L("微软 Azure 翻译 · 填入订阅密钥即用")
         case .openAICompatible, .openAIResponses, .anthropicCompatible, .geminiNative:
-            let m = p.model.trimmingCharacters(in: .whitespacesAndNewlines)
+            let m = p.model.trimmed
             let tag = m.isEmpty ? L("默认模型") : L("模型 %@", m)
+            if let status = issue?.setupStatus { return L("%@ · %@", status, tag) }
+            if p.supportsKeylessTest { return p.apiKey.trimmed.isEmpty ? L("%@ · 免填密钥", tag) : tag }
             return p.isLocalNoKeyEndpoint ? L("%@ · 本机离线免密钥", tag) : L("%@ · 仅需填入 API 密钥", tag)
         case .tencent: return L("腾讯云机器翻译 · 填入 SecretId / SecretKey")
         case .baidu: return L("百度翻译开放平台 · 填入 AppID / 密钥")
@@ -95,7 +87,7 @@ extension TranslationSettingsWindow {
     }
 
     func onPasteAPIKeyClicked() {
-        guard let raw = NSPasteboard.general.string(forType: .string)?.trimmingCharacters(in: .whitespacesAndNewlines),
+        guard let raw = NSPasteboard.general.string(forType: .string)?.trimmed,
               !raw.isEmpty else {
             testStatusLabel.setTextWithTooltip(L("剪贴板中暂无文本"), color: GeekTheme.amber)
             return
@@ -147,10 +139,6 @@ extension TranslationSettingsWindow {
         fetchModelsBtn.isHidden = !isLLMKind
         pickCachedModelBtn.isHidden = !isLLMKind
         syncCachedModelButton(for: p)
-
-        let keyPlaceholder = (isLLMKind && p.isLocalNoKeyEndpoint) ? L("可选（本机/局域网免鉴权可留空）") : L("粘贴 API Key 即可使用")
-        apiKeySecureField.setGeekPlaceholder(keyPlaceholder)
-        apiKeyPlainField.setGeekPlaceholder(keyPlaceholder)
 
         advancedToggleBtn.isHidden = isNative
         advancedToggleBtn.symbolName = isAdvancedExpanded ? "chevron.down" : "chevron.right"
@@ -254,7 +242,7 @@ extension TranslationSettingsWindow {
         let old = draft.profiles[selectedIndex]
         var p = old
         func clean(_ text: String, original: String) -> String {
-            text == original ? original : text.trimmingCharacters(in: .whitespacesAndNewlines)
+            text == original ? original : text.trimmed
         }
         let trimmedName = clean(nameField.stringValue, original: old.name)
         if !trimmedName.isEmpty { p.name = trimmedName }
@@ -275,45 +263,37 @@ extension TranslationSettingsWindow {
             p.isEnabled = true
         }
         draft.profiles[selectedIndex] = p
-        detailHeaderTitle.setTextWithTooltip(p.displayName); detailHeaderSubtitle.setTextWithTooltip(makeSubtitle(for: p))
-    }
-
-    func onSetAsPrimaryClicked() {
-        commitCurrentFormEdits()
-        guard draft.profiles.indices.contains(selectedIndex) else { return }
-        draft.profiles[selectedIndex].isEnabled = true; draft.activeProfileID = draft.profiles[selectedIndex].id
-        persistDraft(); refreshTopBarPopups()
-        tableView.reloadData(); tableView.selectRowIndexes(IndexSet(integer: selectedIndex), byExtendingSelection: false)
-        loadSelectedProfileIntoForm()
-        testStatusLabel.setTextWithTooltip(L("✓ 已设为当前翻译引擎"), color: GeekTheme.emerald)
-    }
-
-    func onTestClicked() {
-        commitCurrentFormEdits(); persistDraft()
-        guard draft.profiles.indices.contains(selectedIndex) else { return }
-        let prof = draft.profiles[selectedIndex]
-        activeTestTask?.cancel(); testBtn.isEnabled = false
-        testStatusLabel.setTextWithTooltip(L("正在探测连通性…"), color: GeekTheme.inkSecondary)
-        activeTestTask = Task { @MainActor [weak self] in
-            guard let self else { return }
-            let res = await TranslationService.shared.testConnectivity(profile: prof, hostWindow: self.window)
-            guard !Task.isCancelled, self.draft.profiles.indices.contains(self.selectedIndex),
-                  self.draft.profiles[self.selectedIndex].id == prof.id else { return }
-            self.testBtn.isEnabled = true
-            if res.ok {
-                self.draft.profiles[self.selectedIndex].isEnabled = true
-                if self.draft.activeProfileID != prof.id {
-                    self.draft.activeProfileID = prof.id
-                    self.persistDraft(); self.refreshTopBarPopups(); self.loadSelectedProfileIntoForm()
-                    self.testStatusLabel.setTextWithTooltip(L("%@ · 已启用", res.message), color: GeekTheme.emerald)
-                } else {
-                    self.persistDraft(); self.testStatusLabel.setTextWithTooltip(res.message, color: GeekTheme.emerald)
-                }
-            } else {
-                self.testStatusLabel.setTextWithTooltip(res.message, color: GeekTheme.amber)
-            }
-            self.tableView.reloadData(); self.tableView.selectRowIndexes(IndexSet(integer: self.selectedIndex), byExtendingSelection: false)
+        cancelProfileRequests()
+        syncProfileStatus(p)
+        if p.configurationIssue != old.configurationIssue || p.name != old.name || p.isEnabled != old.isEnabled {
+            tableView.reloadData(forRowIndexes: IndexSet(integer: selectedIndex), columnIndexes: IndexSet(integer: 0))
+            syncTranslationDetailDynamicWidths()
         }
+    }
+
+    private func syncProfileStatus(_ p: TranslationProviderProfile) {
+        let issue = p.configurationIssue
+        detailHeaderTitle.setTextWithTooltip(p.displayName)
+        detailHeaderSubtitle.setTextWithTooltip(makeSubtitle(for: p, issue: issue))
+        let isMain = p.id == draft.activeProfileID && p.isEnabled && issue == nil
+        setDefaultBtn.title = isMain ? L("使用中") : L("设为当前")
+        setDefaultBtn.symbolName = isMain ? "checkmark" : nil
+        setDefaultBtn.style = isMain ? .emeraldSoft : .subtle
+        setDefaultBtn.isHidden = issue != nil
+        setDefaultBtn.isEnabled = !isMain && issue == nil
+        testBtn.title = isMain ? L("测试连接") : L("测试并启用")
+        let placeholder: String
+        if issue == .keychainUnavailable {
+            placeholder = L("无法读取钥匙串密钥")
+        } else if p.kind.isLLMProtocol && p.isLocalNoKeyEndpoint {
+            placeholder = L("可选（本机/局域网免鉴权可留空）")
+        } else if p.supportsKeylessTest || (p.kind.isLLMProtocol && (issue == .missingEndpoint || issue == .invalidEndpoint)) {
+            placeholder = L("接口无需密钥时可留空")
+        } else {
+            placeholder = L("粘贴 API Key 即可使用")
+        }
+        apiKeySecureField.setGeekPlaceholder(placeholder)
+        apiKeyPlainField.setGeekPlaceholder(placeholder)
     }
 }
 
@@ -325,12 +305,17 @@ extension TranslationSettingsWindow {
         commitCurrentFormEdits()
         guard draft.profiles.indices.contains(selectedIndex) else { return }
         let prof = draft.profiles[selectedIndex]
-        activeFetchModelsTask?.cancel(); fetchModelsBtn.isEnabled = false
+        if prof.configurationIssue == .keychainUnavailable {
+            testStatusLabel.setTextWithTooltip(L("无法从钥匙串读取密钥，请检查访问权限"), color: GeekTheme.amber)
+            return
+        }
+        cancelProfileRequests()
+        fetchModelsBtn.isEnabled = false
         testStatusLabel.setTextWithTooltip(L("正在拉取服务端模型列表…"), color: GeekTheme.inkSecondary)
 
         activeFetchModelsTask = Task { @MainActor [weak self] in
             guard let self else { return }
-            defer { if !Task.isCancelled { self.fetchModelsBtn.isEnabled = true } }
+            defer { if !Task.isCancelled { self.activeFetchModelsTask = nil; self.fetchModelsBtn.isEnabled = true } }
             do {
                 let models = try await LLMModelFetcher.fetchModels(profile: prof)
                 guard !Task.isCancelled, self.draft.profiles.indices.contains(self.selectedIndex),
@@ -419,12 +404,7 @@ extension TranslationSettingsWindow {
     private func resolvedVisionProfile(for target: VisionModelTarget) -> TranslationProviderProfile? {
         let preferredID = (target == .ocr) ? ocrLatex.ocrConfig.visionProfileID : ocrLatex.latexConfig.visionProfileID
         let llmProfiles = draft.profiles.filter { $0.isEnabled && $0.kind.isLLMProtocol }
-        if let ready = OCRRecognitionConfig.resolveVisionProfile(preferredID: preferredID, activeID: draft.activeProfileID, profiles: llmProfiles) {
-            return ready
-        }
-        if let pid = preferredID, let exact = llmProfiles.first(where: { $0.id == pid }) { return exact }
-        if let aid = draft.activeProfileID, let active = llmProfiles.first(where: { $0.id == aid }) { return active }
-        return llmProfiles.first
+        return OCRRecognitionConfig.resolveVisionProfile(preferredID: preferredID, activeID: draft.activeProfileID, profiles: llmProfiles)
     }
 
     private func activeVisionSavedID(_ savedID: UUID?, in list: [TranslationProviderProfile]) -> UUID? {
@@ -435,9 +415,9 @@ extension TranslationSettingsWindow {
     func clearIncompatibleVisionOverrideIfNeeded(for target: VisionModelTarget, previousProfileID: UUID?) {
         guard let newProf = resolvedVisionProfile(for: target), newProf.id != previousProfileID else { return }
         let current = ((target == .ocr) ? ocrLatex.ocrConfig.visionModelOverride : ocrLatex.latexConfig.visionModelOverride)
-            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .trimmed
         guard !current.isEmpty else { return }
-        if current == newProf.model.trimmingCharacters(in: .whitespacesAndNewlines) || newProf.cachedModelChoices.contains(current) { return }
+        if current == newProf.model.trimmed || newProf.cachedModelChoices.contains(current) { return }
         if target == .ocr {
             ocrLatex.ocrConfig.visionModelOverride = ""
             ocrLatex.ocrVisionModelField?.stringValue = ""
@@ -505,20 +485,19 @@ extension TranslationSettingsWindow {
         let effID = activeVisionSavedID(savedProfileID, in: list)
         if list.count >= 2 {
             let active = OCRRecognitionConfig.resolveVisionProfile(preferredID: nil, activeID: draft.activeProfileID, profiles: list)
-                ?? draft.activeProfileID.flatMap { aid in list.first { $0.id == aid } }
-                ?? list.first
             items.append(MSnipOptionItem(
                 id: "llm:auto", title: L("自动跟随当前接口"), subtitle: active?.displayName,
-                symbol: "sparkles", isSelected: currentIsLLM && effID == nil
+                symbol: "sparkles", isSelected: currentIsLLM && effID == nil, isEnabled: active != nil
             ))
         }
         for prof in list {
             let isSel = currentIsLLM && (list.count == 1 ? true : effID == prof.id)
-            let defModel = prof.model.trimmingCharacters(in: .whitespacesAndNewlines)
-            let sub: String? = !prof.isConfiguredReady ? L("待填写密钥") : (defModel.isEmpty ? nil : defModel)
+            let defModel = prof.model.trimmed
+            let issue = prof.configurationIssue
+            let sub = issue.map { $0.setupStatus ?? L("待填写密钥") } ?? (defModel.isEmpty ? nil : defModel)
             items.append(MSnipOptionItem(
                 id: "llm:\(prof.id.uuidString)", title: prof.displayName,
-                subtitle: sub, symbol: "cpu", isSelected: isSel
+                subtitle: sub, symbol: "cpu", isSelected: isSel && issue == nil, isEnabled: issue == nil
             ))
         }
         return items
@@ -601,7 +580,7 @@ extension TranslationSettingsWindow {
             let field = (target == .ocr) ? ocrLatex.ocrVisionModelField : ocrLatex.latexVisionModelField
             let pickBtn = (target == .ocr) ? ocrLatex.ocrVisionPickBtn : ocrLatex.latexVisionPickBtn
             if let prof = resolvedVisionProfile(for: target) {
-                let defModel = prof.model.trimmingCharacters(in: .whitespacesAndNewlines)
+                let defModel = prof.model.trimmed
                 field?.setGeekPlaceholder(defModel.isEmpty ? L("选填，留空沿用接口默认模型") : L("留空沿用：%@", defModel))
                 let count = prof.cachedModelChoices.count
                 pickBtn?.isEnabled = true
@@ -626,7 +605,7 @@ extension TranslationSettingsWindow {
         }
         let cached = prof.cachedModelChoices
         let current = ((target == .ocr) ? ocrLatex.ocrConfig.visionModelOverride : ocrLatex.latexConfig.visionModelOverride)
-            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .trimmed
         let defaultTitle = prof.model.isEmpty ? L("沿用接口默认模型") : L("沿用接口默认模型 (%@)", prof.model)
         var ordered = cached
         if !ordered.isEmpty && !prof.model.isEmpty && !ordered.contains(prof.model) { ordered.insert(prof.model, at: 0) }
@@ -746,16 +725,17 @@ extension TranslationSettingsWindow {
 
     func controlTextDidChange(_ obj: Notification) {
         if let tf = obj.object as? NSTextField, let b = inlineFieldBindings[ObjectIdentifier(tf)] { b.onChange?(tf.stringValue); return }
-        guard let endpointField, (obj.object as? NSTextField) === endpointField,
-              draft.profiles.indices.contains(selectedIndex),
+        guard activeTab == .translation, draft.profiles.indices.contains(selectedIndex),
               draft.profiles[selectedIndex].kind.isLLMProtocol else { return }
-        let ep = endpointField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        commitCurrentFormEdits()
+        guard let endpointField, (obj.object as? NSTextField) === endpointField else { return }
+        syncCachedModelButton(for: draft.profiles[selectedIndex])
+        let ep = endpointField.stringValue.trimmed
         let matched = LLMQuickPreset.match(endpoint: ep)
         llmPresetPill.customDisplayTitle = matched?.shortName ?? L("自定义 / 中转站")
         let hasLink = (matched?.consoleURL != nil)
         presetGetKeyBtn.isHidden = !hasLink
-        let fullW = formScrollView.bounds.width - 114
-        llmPresetPill.frame.size.width = hasLink ? (fullW - 94) : fullW
+        syncTranslationDetailDynamicWidths()
     }
 
     func control(_ control: NSControl, textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {

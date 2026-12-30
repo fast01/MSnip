@@ -36,7 +36,7 @@ enum HotKeyConflictScanner {
     private static let probeSignature: OSType = 0x4D53_5052 // 'MSPR'
     private static let fnModifierBit: Int = 0x20000
     private static let carbonModMask: Int = Int(cmdKey | optionKey | controlKey | shiftKey)
-    private static let dismissedDefaultsKey = "msnip.dismissedDefaultHotKeyHints"
+    private static var dismissedDefaultsKey: String { "msnip.dismissedDefaultHotKeyHints" }
 
     static var dismissedDefaultKeys: Set<String> {
         Set(UserDefaults.standard.stringArray(forKey: dismissedDefaultsKey) ?? [])
@@ -67,46 +67,42 @@ enum HotKeyConflictScanner {
         UserDefaults.standard.removeObject(forKey: dismissedDefaultsKey)
     }
 
-    /// 扫描当前系统的活跃符号热键、运行中第三方应用的公开配置/默认热键，并实时探测指定组合键是否被系统/应用独占
-    static func scan(probing combos: [KeyCombo] = []) -> HotKeyConflictSnapshot {
+    /// 手动操作即时读取应用偏好，切页时复用后台已读好的结果。只在 Carbon 探测期间临时让出热键。
+    @MainActor static func scan(probing combos: [KeyCombo] = [], appEntries: [OccupiedHotKeyEntry]? = nil,
+                                suspend: (() -> Void)? = nil, resume: (() -> Void)? = nil) -> HotKeyConflictSnapshot {
+        let entries = appEntries ?? readAppEntries(NSWorkspace.shared.runningApplications)
         let systemEntries = fetchActiveSystemHotKeys()
-        let runningApps = NSWorkspace.shared.runningApplications
-        let runningBundleIDs = Set(runningApps.compactMap(\.bundleIdentifier))
-        let live = fetchRunningAppLiveConfigs(apps: runningApps)
-        var appEntries = live.entries
-        let fallbacks = HotKeyConflictCatalog.runningAppEntries(
-            for: runningBundleIDs,
-            excludingBundleIDs: live.verifiedBundleIDs,
-            dismissedKeys: dismissedDefaultKeys
-        )
-        appEntries.append(contentsOf: fallbacks)
-
         var exclusiveList: [KeyCombo] = []
-        var probed: [KeyCombo] = []
-        for combo in combos where !probed.contains(combo) {
-            probed.append(combo)
-            if probeExclusive(combo: combo) { exclusiveList.append(combo) }
+        if !combos.isEmpty {
+            suspend?()
+            defer { resume?() }
+            var probed: [KeyCombo] = []
+            for combo in combos where !probed.contains(combo) {
+                probed.append(combo)
+                if probeExclusive(combo: combo) { exclusiveList.append(combo) }
+            }
         }
         return HotKeyConflictSnapshot(
             systemEntries: systemEntries,
-            runningAppEntries: appEntries,
+            runningAppEntries: entries,
             exclusiveOccupied: exclusiveList,
             scannedAt: Date()
         )
     }
 
     /// 扫描当前运行中非系统应用的公开偏好域，实时同步 cfprefsd 并解析 `KeyboardShortcuts` / `Magnet (Easydict)` / `MASShortcut` / `Raycast` 真实配置
-    private static func fetchRunningAppLiveConfigs(apps: [NSRunningApplication]) -> (entries: [OccupiedHotKeyEntry], verifiedBundleIDs: Set<String>) {
+    static func readAppEntries(_ apps: [NSRunningApplication]) -> [OccupiedHotKeyEntry] {
         let ownBid = Bundle.main.bundleIdentifier
+        var identifiers: Set<String> = []
         var seenBids: Set<String> = []
         var verifiedBids: Set<String> = []
         var out: [OccupiedHotKeyEntry] = []
         for app in apps {
+            if Task.isCancelled { return [] }
+            guard let bid = app.bundleIdentifier else { continue }
+            identifiers.insert(bid)
             guard app.activationPolicy == .regular || app.activationPolicy == .accessory,
-                  let bid = app.bundleIdentifier,
-                  bid != ownBid, !bid.hasPrefix("com.apple."),
-                  !seenBids.contains(bid) else { continue }
-            seenBids.insert(bid)
+                  bid != ownBid, !bid.hasPrefix("com.apple."), seenBids.insert(bid).inserted else { continue }
             CFPreferencesAppSynchronize(bid as CFString)
             guard let domain = UserDefaults.standard.persistentDomain(forName: bid) else { continue }
             let appName = app.localizedName ?? bid
@@ -147,7 +143,10 @@ enum HotKeyConflictScanner {
             }
             if verifiedThisApp { verifiedBids.insert(bid) }
         }
-        return (out, verifiedBids)
+        out.append(contentsOf: HotKeyConflictCatalog.runningAppEntries(
+            for: identifiers, excludingBundleIDs: verifiedBids, dismissedKeys: dismissedDefaultKeys
+        ))
+        return out
     }
 
     /// 评估某组按键在当前配置与实时快照下的全部冲突（录制按键时可开启 `probeLiveExclusive` 做实时独占探测）
@@ -325,7 +324,7 @@ final class HotKeyLiveDetective {
             }
         }
         timeoutWork = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + duration, execute: work)
+        DispatchQueue.mainAfter(duration, execute: work)
     }
 
     /// 当按键穿透到达 MSnip 窗口本身时调用：延迟 260ms 确认没有后台软件异步弹窗，再结合静态/独占扫描下结论
@@ -347,7 +346,7 @@ final class HotKeyLiveDetective {
             }
         }
         pendingLocalKeyWork = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.26, execute: work)
+        DispatchQueue.mainAfter(0.26, execute: work)
     }
 
     func cancel() {

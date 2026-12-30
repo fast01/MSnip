@@ -1,9 +1,9 @@
 cask "msnip" do
   arch arm: "arm64", intel: "x86_64"
 
-  version "1.5.4"
-  sha256 arm:   "1b28ae6eed2b10997d9efc13b7380f02b49a7f152d8ed308b9a0acff509a025c",
-         intel: "132edcc31abc072557f0e938b7f2d7368a866d5282a0e1b6d9c7b86c21293e65"
+  version "1.5.6"
+  sha256 arm:   "0d476847df8ecb0f240c542434419fcea232ca56943763ad89ae9d0637a9ab8b",
+         intel: "945add27605d868b77df96636b6c5ff472554b7fa3c5c5612716250b57fa6b25"
 
   url "https://github.com/xy-tuoren/MSnip/releases/download/v#{version}/MSnip-v#{version}-macOS-#{arch}.zip"
   name "MSnip"
@@ -11,6 +11,7 @@ cask "msnip" do
   desc "Screenshot, annotation, pinning, recording, OCR and translation tool"
   homepage "https://github.com/xy-tuoren/MSnip"
 
+  auto_updates true
   depends_on macos: :sonoma
 
   app "MSnip.app"
@@ -21,6 +22,8 @@ cask "msnip" do
         writable_paths: ["MSnip.app"],
         writable_base:  :appdir
   end
+
+  uninstall quit: "top.xy.msnip"
 
   zap trash: [
     "~/Library/Application Support/MSnip",

@@ -3,6 +3,13 @@ import CoreGraphics
 import Foundation
 import MSnipCore
 
+private extension AppConfig {
+    /// 只绑定双击修饰键时，优先接管开关不需要额外权限，也无需重试拦截。
+    var hasOverridableHotKeys: Bool {
+        GlobalHotKeyAction.allCases.contains { activeCombo(for: $0)?.isModifierOnly == false }
+    }
+}
+
 /// 快捷键页底部「高级」栏：全局热键总开关与冲突时强制优先接管（说明放在悬停提示里）
 extension TranslationSettingsWindow {
     /// 构建位于全局热键列表上方的标准双行开关卡片（总开关与冲突优先接管，随整页自然滚动）
@@ -38,7 +45,7 @@ extension TranslationSettingsWindow {
         card.addHairline(atY: rowH)
 
         // Row 1: 冲突时强制优先接管
-        let prioTip = L("开启后使用头部优先事件接管压过冲突应用与系统热键（需辅助功能权限）；关闭即彻底卸载监听、零残留无副作用")
+        let prioTip = L("优先响应与其他应用或系统冲突的快捷键，需要辅助功能权限。双击修饰键无需接管。")
         let prioTitle = NSTextField(labelWithString: L("冲突时强制优先接管"))
         prioTitle.font = .systemFont(ofSize: 13.5, weight: .regular); prioTitle.textColor = GeekTheme.inkPrimary
         prioTitle.toolTip = prioTip
@@ -56,7 +63,8 @@ extension TranslationSettingsWindow {
             guard let self else { return }
             self.cancelInlineHotKeyRecording(restoreHotKeys: false)
             self.onAppConfigMutated? { $0.forcePriorityHotKeys = on; if on { $0.hotKeysEnabled = true } }
-            if on && !(self.isPriorityTapActiveProvider?() ?? false) {
+            if on && self.appConfigProvider?().hasOverridableHotKeys == true && !(self.isPriorityTapActiveProvider?() ?? false)
+                && !InputEventAccess.shared.applicationReplaced && !AXIsProcessTrusted() {
                 self.onOpenPermissionGuide?(.accessibility)
             }
             self.refreshShortcutsPageUI()
@@ -114,15 +122,17 @@ extension TranslationSettingsWindow {
 
     /// 授权恢复时重试注册，不要求快捷键页面已创建。
     func retryPriorityHotKeysIfNeeded(with cfg: AppConfig, accessibilityGranted: Bool) {
-        guard accessibilityGranted, cfg.hotKeysEnabled, cfg.forcePriorityHotKeys,
+        guard accessibilityGranted, cfg.hotKeysEnabled, cfg.forcePriorityHotKeys, cfg.hasOverridableHotKeys,
               !isRecordingHotKey, !shortcutAudit.liveDetective.isListening,
+              isPriorityTapSuspendedProvider?() != true,
               !(isPriorityTapActiveProvider?() ?? false) else { return }
         onReapplyHotKeys?()
     }
 
     /// 判断「强制优先接管」是否处于有效工作态：录入快捷键或冲突实测期间会临时挂起底层监听以避免误触发动作，已获辅助功能授权时仍视为有效。
     func isEffectivePriorityTakeoverActive(with cfg: AppConfig, accessibilityGranted: Bool) -> Bool {
-        guard cfg.hotKeysEnabled, cfg.forcePriorityHotKeys else { return false }
+        guard cfg.hotKeysEnabled, cfg.forcePriorityHotKeys, cfg.hasOverridableHotKeys,
+              isPriorityTapSuspendedProvider?() != true else { return false }
         if isPriorityTapActiveProvider?() ?? false { return true }
         return (isRecordingHotKey || shortcutAudit.liveDetective.isListening) && accessibilityGranted
     }
@@ -131,13 +141,22 @@ extension TranslationSettingsWindow {
         let active = isEffectivePriorityTakeoverActive(with: cfg, accessibilityGranted: accessibilityGranted)
         shortcutAudit.prioritySwitch?.isOn = cfg.forcePriorityHotKeys
         if !cfg.forcePriorityHotKeys {
-            shortcutAudit.priorityStatusLabel?.setStatus(L("已关闭"), tip: L("已关闭 · 零底层监听（一键开关无副作用）"), color: GeekTheme.inkMuted)
+            shortcutAudit.priorityStatusLabel?.setStatus(L("已关闭"), tip: L("普通快捷键由系统管理。"), color: GeekTheme.inkMuted)
             shortcutAudit.priorityPermBtn?.isHidden = true
         } else if !cfg.hotKeysEnabled {
             shortcutAudit.priorityStatusLabel?.setStatus(L("开启全局热键后生效"), tip: L("全局热键总开关关闭中 · 开启总开关后生效"), color: GeekTheme.inkSecondary)
             shortcutAudit.priorityPermBtn?.isHidden = true
+        } else if !cfg.hasOverridableHotKeys && isPriorityTapSuspendedProvider?() != true {
+            shortcutAudit.priorityStatusLabel?.setStatus(L("无需接管"), tip: L("当前没有需要优先接管的快捷键。"), color: GeekTheme.inkSecondary)
+            shortcutAudit.priorityPermBtn?.isHidden = true
         } else if active {
-            shortcutAudit.priorityStatusLabel?.setStatus(L("● 已生效"), tip: L("● 已生效 · 优先压过冲突应用与系统热键（关闭即彻底卸载）"), color: GeekTheme.emerald)
+            shortcutAudit.priorityStatusLabel?.setStatus(L("● 已生效"), tip: L("优先响应与其他应用或系统冲突的快捷键。"), color: GeekTheme.emerald)
+            shortcutAudit.priorityPermBtn?.isHidden = true
+        } else if isPriorityTapSuspendedProvider?() == true || accessibilityGranted {
+            let tip = InputEventAccess.shared.applicationReplaced
+                ? L("应用文件已更换，全局热键已暂停，请重新打开 MSnip")
+                : L("优先接管已暂停，当前使用常规热键。关闭后重新开启此选项可重试。")
+            shortcutAudit.priorityStatusLabel?.setStatus(L("已暂停"), tip: tip, color: GeekTheme.amber)
             shortcutAudit.priorityPermBtn?.isHidden = true
         } else {
             shortcutAudit.priorityStatusLabel?.setStatus(L("⚠ 需要辅助功能权限"), tip: L("⚠ 需先授予「辅助功能」权限，当前自动回退常规热键"), color: GeekTheme.amber)
@@ -179,6 +198,13 @@ final class ShortcutConflictUIState {
     var priorityStatusLabel: NSTextField?
     var priorityPermBtn: GeekButton?
     var snapshot: HotKeyConflictSnapshot = .empty
+    var pendingScan: Task<Void, Never>?
+
+    func cancelScan() {
+        pendingScan?.cancel()
+        pendingScan = nil
+    }
+
     var pendingForceCombo: KeyCombo?
     var recordingDetector = HotKeyDoubleTapDetector(maxModifierHold: 0.35, maxTapInterval: 0.44)
     var pendingSingleWork: DispatchWorkItem?

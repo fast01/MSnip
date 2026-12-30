@@ -50,6 +50,7 @@ extension TextTranslateWindowController {
 
     func togglePin() {
         isPinned.toggle()
+        syncOutsideClickMonitor()
         ResultWindowKind.textTranslate.isAlwaysOnTop = isPinned
         if isPinned, let f = window?.frame {
             ResultWindowKind.textTranslate.saveFixedFrame(f)
@@ -239,25 +240,25 @@ extension TextTranslateWindowController {
         TranslationService.shared.updateSettings { $0.autoMergeLineBreaks = autoMergeLines }
 
         let current = sourceTextView.string
-        guard !current.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        guard !current.trimmed.isEmpty else { return }
         if autoMergeLines {
             if rawSourceBeforeMerge == nil { rawSourceBeforeMerge = current }
             setSourceTextProgrammatically(TextTranslationPipeline.mergeLineBreaks(current))
         } else if let original = rawSourceBeforeMerge {
             setSourceTextProgrammatically(original)
         }
-        updateSourceMetaAndPlaceholder(autoResize: true)
+        updateSourceMeta(autoResize: true)
         triggerTranslation()
     }
 
     func applySplitCodeIdentifiers() {
         let current = sourceTextView.string
-        guard !current.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        guard !current.trimmed.isEmpty else { return }
         let split = TextTranslationPipeline.splitCodeIdentifiers(current)
         guard split != current else { return }
         rawSourceBeforeMerge = nil
         setSourceTextProgrammatically(split)
-        updateSourceMetaAndPlaceholder(autoResize: true)
+        updateSourceMeta(autoResize: true)
         triggerTranslation()
     }
 
@@ -275,12 +276,13 @@ extension TextTranslateWindowController {
         if let activeText = activeResultText(), activeResultSucceeded() {
             rawSourceBeforeMerge = nil
             setSourceTextProgrammatically(activeText)
-            updateSourceMetaAndPlaceholder(autoResize: true)
+            updateSourceMeta(autoResize: true)
         }
         triggerTranslationIfNonEmpty()
     }
 
     func clearInput() {
+        resetSelectionControl()
         translationTask?.cancel()
         dictionaryTask?.cancel()
         streamingRelayoutWork?.cancel(); streamingRelayoutWork = nil
@@ -294,17 +296,17 @@ extension TextTranslateWindowController {
         dictionaryCard.isHidden = true
         setSourceTextProgrammatically("")
         resetResultCardsText(placeholder: "")
-        updateSourceMetaAndPlaceholder(autoResize: true)
+        updateSourceMeta(autoResize: true)
         window?.makeFirstResponder(sourceTextView)
     }
 
     func triggerTranslationIfNonEmpty(forceRefresh: Bool = false) {
-        guard !sourceTextView.string.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        guard !sourceTextView.string.trimmed.isEmpty else { return }
         triggerTranslation(forceRefresh: forceRefresh)
     }
 
     func triggerTranslation(forceRefresh: Bool = false) {
-        let source = sourceTextView.string.trimmingCharacters(in: .whitespacesAndNewlines)
+        let source = sourceTextView.string.trimmed
         guard !source.isEmpty else {
             window?.makeFirstResponder(sourceTextView)
             return
@@ -347,7 +349,7 @@ extension TextTranslateWindowController {
             }
         }
         streamingRelayoutWork = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.065, execute: work)
+        DispatchQueue.mainAfter(0.065, execute: work)
     }
 
     func flushStreamingRelayoutNow() {
@@ -362,6 +364,8 @@ extension TextTranslateWindowController {
         let mode = selectedMode, tone = selectedPolishTone, solo = soloParallelProfile
         let srcLang = selectedSourceLang, dstLang: TranslationTargetLang = (mode == .polish) ? .autoZhEn : selectedTargetLang
         let engID = effectiveSingleEngineID, hostWin = self.window, rich = mode.rendersRichMarkdown
+        // 默认服务未就绪时，菜单显示实际可用服务，调度仍需带回跳过默认服务的原因。
+        let usesDefault = solo == nil && selectedEngineID == TranslationService.shared.settings.activeProfileID
         card.titleLabel.stringValue = solo?.displayName ?? mode.title
 
         if !forceRefresh, let hit = sessionResultCache.lookup(source: source, sourceLang: srcLang, targetLang: dstLang, mode: mode, polishTone: tone, profileID: engID, isParallel: solo != nil) {
@@ -381,7 +385,7 @@ extension TextTranslateWindowController {
             do {
                 let res = try await TranslationService.shared.translateDocument(
                     text: source, sourceOverride: srcLang, targetOverride: dstLang,
-                    mode: mode, polishTone: tone, profileOverrideID: engID, hostWindow: hostWin,
+                    mode: mode, polishTone: tone, profileOverrideID: usesDefault ? nil : engID, hostWindow: hostWin,
                     onStreamChunk: { [weak self, weak card] partial in
                         guard let self, let card, self.translationToken == token else { return }
                         card.setContentText(partial, richMarkdown: rich)
@@ -512,7 +516,7 @@ extension TextTranslateWindowController {
             triggerTranslation(forceRefresh: true)
             return
         }
-        let source = sourceTextView.string.trimmingCharacters(in: .whitespacesAndNewlines)
+        let source = sourceTextView.string.trimmed
         guard !source.isEmpty else { return }
         let token = translationToken
         let mode = selectedMode, tone = selectedPolishTone
@@ -529,7 +533,7 @@ extension TextTranslateWindowController {
     }
 
     func copyTextWithFeedback(_ text: String, closeAfterIfUnpinned: Bool = false) {
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmed = text.trimmed
         guard !trimmed.isEmpty else { NSSound.beep(); return }
         ClipboardAndSave.copyText(trimmed)
         showTemporaryHint(selectedMode.copiedHint)
@@ -548,6 +552,7 @@ extension TextTranslateWindowController {
             return
         }
         guard AXIsProcessTrusted() else {
+            resetSelectionControl()
             needsAccessibilityBanner = true
             relayoutContent(autoAdjustHeight: true)
             ToastHUD.show(message: L("请先授予「辅助功能」权限以支持一键回填"), actionTitle: L("前往授权 ›"), essential: true) { [weak self] in
@@ -626,6 +631,7 @@ extension TextTranslateWindowController {
     private func applyHistoryItem(at index: Int) {
         let items = historyItemsProvider?() ?? []
         guard items.indices.contains(index) else { return }
+        resetSelectionControl()
         let entry = items[index]
 
         translationTask?.cancel()
@@ -670,7 +676,7 @@ extension TextTranslateWindowController {
         }
 
         refreshDictionaryIfEligible(for: entry.sourceText, token: token)
-        updateSourceMetaAndPlaceholder(autoResize: true)
+        updateSourceMeta(autoResize: true)
         window?.makeKey()
         for card in missingCards {
             retranslateSingleCard(card)
@@ -688,7 +694,7 @@ extension TextTranslateWindowController {
     func activeResultText() -> String? {
         let candidates = [activeResultCard()].compactMap { $0 } + resultCards
         for card in candidates where card.hasFinishedResult {
-            let s = card.textView.string.trimmingCharacters(in: .whitespacesAndNewlines)
+            let s = card.textView.string.trimmed
             if !s.isEmpty { return s }
         }
         return nil
@@ -713,9 +719,8 @@ extension TextTranslateWindowController {
         isApplyingProgrammaticSourceEdit = false
     }
 
-    func updateSourceMetaAndPlaceholder(autoResize: Bool) {
+    func updateSourceMeta(autoResize: Bool) {
         let count = sourceTextView.string.count
-        sourcePlaceholderLabel.isHidden = (count > 0)
         sourceCountLabel.stringValue = count > 0 ? L("%@ 字", count) : ""
         relayoutContent(autoAdjustHeight: autoResize)
     }
@@ -745,7 +750,6 @@ extension TextTranslateWindowController {
         copyFeedbackWork?.cancel()
         hintLabel.stringValue = text
         hintLabel.textColor = MSnipUITheme.success
-        relayoutContent(autoAdjustHeight: false)
         let work = DispatchWorkItem { [weak self] in
             runOnMain { [weak self] in
                 guard let self else { return }
@@ -756,6 +760,7 @@ extension TextTranslateWindowController {
             }
         }
         copyFeedbackWork = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.4, execute: work)
+        relayoutContent(autoAdjustHeight: false)
+        DispatchQueue.mainAfter(1.4, execute: work)
     }
 }

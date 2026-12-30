@@ -22,6 +22,25 @@ prepare_release_imports() {
         -emit-module -emit-module-path "$dir/Imports/MSnipCore.swiftmodule" -
 }
 
+# macOS 14 的链接器将导入绑定写入 LC_DYLD_CHAINED_FIXUPS。普通 strip 后 nlist
+# 还保留一份符号名。仅在具备链式修正信息时移除副本，逐项核对 dyld 的导入和导出。
+strip_release_binary() {
+    local binary="$1" work="$2"
+    strip "$binary" 2>/dev/null || strip -x "$binary"
+    if ! otool -l "$binary" | awk '$1 == "cmd" && $2 == "LC_DYLD_CHAINED_FIXUPS" { found = 1 } END { exit !found }'; then
+        return 0
+    fi
+    xcrun dyld_info -imports -exports "$binary" > "$work/dyld-before"
+    strip -N "$binary"
+    xcrun dyld_info -validate_only "$binary" > /dev/null
+    xcrun dyld_info -imports -exports "$binary" > "$work/dyld-after"
+    if ! cmp -s "$work/dyld-before" "$work/dyld-after"; then
+        echo "  ❌ 裁剪符号表改变了动态链接信息" >&2
+        return 1
+    fi
+    echo "  ✓ 裁剪后已核对 dyld 的导入、导出和可加载性"
+}
+
 prepare_release_package() {
     local dir="$1" triple="$2"
     prepare_release_imports "$dir" "$triple"
@@ -130,6 +149,8 @@ release_flags() {
         RELEASE_SWIFT_FLAGS+=(-Xllvm -enable-global-merge-func)
     fi
     if [ "$arch" = "x86_64" ]; then
+        # Intel 链接器默认仍写入三枚绝对指针。macOS 14+ 和 Apple 芯片包一样可以使用紧凑的相对方法表。
+        RELEASE_LINK_FLAGS+=(-Xlinker -objc_relative_method_lists)
         # x86_64 默认不开启 Machine Outliner，直接开启会因大量小函数回退到 DWARF .eh_frame 抵消收益；
         # 设 20 字节门槛并配合叶子候选与二次扫描，仅在无法生成 Compact Unwind 时才写 .eh_frame。
         RELEASE_SWIFT_FLAGS+=(
@@ -156,7 +177,8 @@ release_flags() {
     if [ "$arch" = "x86_64" ] && [[ "$help" == *"-enable-objc-msgsend-selector-stubs"* ]]; then
         RELEASE_SWIFT_FLAGS+=(-Xfrontend -enable-objc-msgsend-selector-stubs)
     fi
-    if [ "$arch" != "x86_64" ] && [[ "$help" == *"-enable-objc-msgsend-class-selector-stubs"* ]]; then
+    # 两种架构都让相同的类方法共用消息桩。
+    if [[ "$help" == *"-enable-objc-msgsend-class-selector-stubs"* ]]; then
         RELEASE_SWIFT_FLAGS+=(-Xfrontend -enable-objc-msgsend-class-selector-stubs)
     fi
     # 允许链接器 -dead_strip 一并剔除已死代码类型的协议一致性记录（纯链接期裁剪，不改变运行时 ABI）。

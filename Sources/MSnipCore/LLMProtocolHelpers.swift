@@ -74,7 +74,7 @@ public enum LLMProtocolHelpers {
             return URL(string: raw)
         }
         let base = normalizedGeminiBase(raw)
-        var cleanModel = model.trimmingCharacters(in: .whitespacesAndNewlines)
+        var cleanModel = model.trimmed
         if cleanModel.hasPrefix("models/") { cleanModel = String(cleanModel.dropFirst("models/".count)) }
         let encodedModel = cleanModel.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? cleanModel
         let action = stream ? "streamGenerateContent?alt=sse" : "generateContent"
@@ -90,7 +90,7 @@ public enum LLMProtocolHelpers {
 
     /// 判定模型是否禁止传入自定义 `temperature`（如 OpenAI o1/o3/o4/gpt-5 及 Kimi K2.5）
     public static func modelRequiresDefaultTemperature(_ model: String) -> Bool {
-        let leaf = model.trimmingCharacters(in: .whitespacesAndNewlines).lowercased().split(separator: "/").last.map(String.init) ?? ""
+        let leaf = model.trimmed.lowercased().split(separator: "/").last.map(String.init) ?? ""
         return leaf == "o1" || leaf.hasPrefix("o1-") || leaf == "o3" || leaf.hasPrefix("o3-")
             || leaf == "o4" || leaf.hasPrefix("o4-") || leaf == "gpt-5" || leaf.hasPrefix("gpt-5-")
             || leaf.hasPrefix("gpt-5.") || leaf.hasPrefix("kimi-k2.5") || leaf.hasPrefix("qwen-mt")
@@ -98,7 +98,7 @@ public enum LLMProtocolHelpers {
 
     /// 判定模型是否不支持 `role: "system"`（如早期 o1-mini/o1-preview、qwen-mt 系列）
     public static func modelDisallowsSystemRole(_ model: String) -> Bool {
-        let leaf = model.trimmingCharacters(in: .whitespacesAndNewlines).lowercased().split(separator: "/").last.map(String.init) ?? ""
+        let leaf = model.trimmed.lowercased().split(separator: "/").last.map(String.init) ?? ""
         return leaf.hasPrefix("o1-mini") || leaf.hasPrefix("o1-preview") || leaf.hasPrefix("qwen-mt")
     }
 
@@ -106,7 +106,7 @@ public enum LLMProtocolHelpers {
     /// 标准非思考模型（如 `gpt-4o`）返回空字典，避免无谓触发 400。
     @inline(never)
     public static func disableThinkingBodyPatch(kind: TranslationProviderKind, model: String) -> [String: Any] {
-        let leaf = model.trimmingCharacters(in: .whitespacesAndNewlines).lowercased().split(separator: "/").last.map(String.init) ?? ""
+        let leaf = model.trimmed.lowercased().split(separator: "/").last.map(String.init) ?? ""
         switch kind {
         case .anthropicCompatible:
             return ["thinking": ["type": "disabled"]]
@@ -149,18 +149,18 @@ public enum LLMProtocolHelpers {
     /// 判定是否为本机或私有局域网自建地址（支持无 API Key 直接就绪）
     @inline(never)
     public static func isLocalOrPrivateEndpoint(_ raw: String) -> Bool {
-        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return false }
-        let lower = trimmed.lowercased()
-        if lower.contains(":11434") { return true }
-        guard let host = URL(string: trimmed)?.host?.lowercased() else { return false }
-        if host == "localhost" || host == "127.0.0.1" || host == "::1" || host == "0.0.0.0" {
+        guard let url = URL(string: raw.trimmed), let host = url.host?.lowercased(), !host.isEmpty else { return false }
+        // 单机名访问局域网 Ollama 时保留免密钥。公网地址仅凭端口号或路径不能跳过试译。
+        if url.port == 11434 && !host.contains(".") && !host.contains(":") { return true }
+        if host == "localhost" || host == "127.0.0.1" || host == "::1" || host == "[::1]" || host == "0.0.0.0" {
             return true
         }
         if host.hasSuffix(".local") || host.hasSuffix(".lan") || host.hasSuffix(".internal") {
             return true
         }
-        let parts = host.split(separator: ".").compactMap { Int($0) }
+        let labels = host.split(separator: ".", omittingEmptySubsequences: false)
+        guard labels.count == 4 else { return false }
+        let parts = labels.compactMap { UInt8($0) }
         if parts.count == 4 {
             if parts[0] == 10 { return true }
             if parts[0] == 192 && parts[1] == 168 { return true }
@@ -179,7 +179,7 @@ public enum LLMProtocolHelpers {
                 if let end = text.range(of: closeTag, options: .caseInsensitive, range: start.upperBound..<text.endIndex) {
                     text.removeSubrange(start.lowerBound..<end.upperBound)
                     searchStart = start.lowerBound
-                } else if text[..<start.lowerBound].trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                } else if text[..<start.lowerBound].trimmed.isEmpty {
                     // 未闭合的思考标签仅在位于回复最开头时隐藏（流式思考中），避免正文中间的字面 `<think>` 误截断译文
                     text.removeSubrange(start.lowerBound..<text.endIndex)
                     break
@@ -191,7 +191,7 @@ public enum LLMProtocolHelpers {
                 text.removeSubrange(text.startIndex..<orphanClose.upperBound)
             }
         }
-        return text.trimmingCharacters(in: .whitespacesAndNewlines)
+        return text.trimmed
     }
 
     /// 解析 OpenAI / Anthropic / Ollama / Gemini 的模型列表 JSON
@@ -219,7 +219,7 @@ public enum LLMProtocolHelpers {
     }
 
     private static func stripTrailingSlashes(_ raw: String) -> String {
-        var s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        var s = raw.trimmed
         while s.hasSuffix("/") { s.removeLast() }
         return s
     }
@@ -396,7 +396,7 @@ public extension LLMProtocolHelpers {
     static func unpackPartialNumberedLines(_ raw: String, count: Int, sources: [String]? = nil) -> PartialBatchParse {
         guard count > 0 else { return PartialBatchParse(slots: [], readyCount: 0, completedCount: 0) }
         if count == 1 {
-            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            let trimmed = raw.trimmed
             if trimmed.isEmpty { return PartialBatchParse(slots: [nil], readyCount: 0, completedCount: 0) }
             return PartialBatchParse(slots: [trimmed], readyCount: 1, completedCount: 0)
         }
@@ -407,12 +407,12 @@ public extension LLMProtocolHelpers {
         var continuationLeft = (0..<count).map { i -> Int in
             guard let sources, sources.indices.contains(i) else { return Int.max }
             let lines = sources[i].components(separatedBy: .newlines)
-                .filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }.count
+                .filter { !$0.trimmedSpaces.isEmpty }.count
             return max(0, lines - 1)
         }
 
         for line in raw.components(separatedBy: .newlines) {
-            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            let trimmed = line.trimmedSpaces
             if trimmed.isEmpty { continue }
             if trimmed.hasPrefix("```") { continue }
             if trimmed.hasPrefix("⟦") {
@@ -428,16 +428,16 @@ public extension LLMProtocolHelpers {
                     continue
                 }
                 activeIdx = n - 1
-                var content = String(trimmed[trimmed.index(after: closeIdx)...]).trimmingCharacters(in: .whitespaces)
+                var content = String(trimmed[trimmed.index(after: closeIdx)...]).trimmedSpaces
                 if let stray = content.lastIndex(of: "⟦"), content[stray...].firstIndex(of: "⟧") == nil {
-                    content = String(content[..<stray]).trimmingCharacters(in: .whitespaces)
+                    content = String(content[..<stray]).trimmedSpaces
                 }
                 if !content.isEmpty { slots[n - 1] = content }
             } else if let cur = activeIdx, continuationLeft[cur] > 0 {
                 continuationLeft[cur] -= 1
                 var piece = trimmed
                 if let stray = piece.lastIndex(of: "⟦"), piece[stray...].firstIndex(of: "⟧") == nil {
-                    piece = String(piece[..<stray]).trimmingCharacters(in: .whitespaces)
+                    piece = String(piece[..<stray]).trimmedSpaces
                 }
                 if !piece.isEmpty {
                     slots[cur] = slots[cur].map { "\($0)\n\(piece)" } ?? piece
@@ -460,7 +460,7 @@ public extension LLMProtocolHelpers {
             return result
         }
         let fallback = raw.components(separatedBy: .newlines)
-            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .map { $0.trimmedSpaces }
             .filter { !$0.isEmpty && !$0.hasPrefix("```") }
         for i in 0..<min(result.count, fallback.count) { result[i] = fallback[i] }
         return result
@@ -537,15 +537,15 @@ public enum LLMQuickPreset: String, CaseIterable, Sendable {
         case .customOpenAI:  return Spec(group: .custom, baseURL: "", model: "", console: nil, hosts: [])
         case .deepseek:      return Spec(group: .domestic, baseURL: "https://api.deepseek.com/v1", model: "deepseek-chat", console: "https://platform.deepseek.com/api_keys", hosts: ["deepseek.com"])
         case .zhipuFree:     return Spec(group: .domestic, baseURL: "https://open.bigmodel.cn/api/paas/v4", model: "glm-4-flash", console: "https://open.bigmodel.cn/usercenter/apikeys", hosts: ["bigmodel.cn", "api.z.ai"])
-        case .qwen:          return Spec(group: .domestic, baseURL: "https://dashscope.aliyuncs.com/compatible-mode/v1", model: "qwen-turbo", console: "https://bailian.console.aliyun.com/?apiKey=1", hosts: ["dashscope", "aliyuncs.com"])
+        case .qwen:          return Spec(group: .domestic, baseURL: "https://dashscope.aliyuncs.com/compatible-mode/v1", model: "qwen-turbo", console: "https://bailian.console.aliyun.com/?apiKey=1", hosts: ["aliyuncs.com"])
         case .doubao:        return Spec(group: .domestic, baseURL: "https://ark.cn-beijing.volces.com/api/v3", model: "doubao-1-5-lite-32k-250115", console: "https://console.volcengine.com/ark/region:ark+cn-beijing/apiKey", hosts: ["volces.com"])
         case .kimi:          return Spec(group: .domestic, baseURL: "https://api.moonshot.cn/v1", model: "moonshot-v1-8k", console: "https://platform.moonshot.cn/console/api-keys", hosts: ["moonshot.cn", "moonshot.ai"])
-        case .hunyuan:       return Spec(group: .domestic, baseURL: "https://api.hunyuan.cloud.tencent.com/v1", model: "hunyuan-lite", console: "https://console.cloud.tencent.com/hunyuan/api-key", hosts: ["hunyuan"])
-        case .qianfan:       return Spec(group: .domestic, baseURL: "https://qianfan.baidubce.com/v2", model: "ernie-speed-128k", console: "https://console.bce.baidu.com/iam/#/iam/apikey/list", hosts: ["qianfan.baidubce"])
-        case .minimax:       return Spec(group: .domestic, baseURL: "https://api.minimaxi.com/v1", model: "MiniMax-Text-01", console: "https://platform.minimaxi.com/user-center/basic-information/interface-key", hosts: ["minimax"])
+        case .hunyuan:       return Spec(group: .domestic, baseURL: "https://api.hunyuan.cloud.tencent.com/v1", model: "hunyuan-lite", console: "https://console.cloud.tencent.com/hunyuan/api-key", hosts: ["hunyuan.cloud.tencent.com", "hunyuan.tencentcloudapi.com"])
+        case .qianfan:       return Spec(group: .domestic, baseURL: "https://qianfan.baidubce.com/v2", model: "ernie-speed-128k", console: "https://console.bce.baidu.com/iam/#/iam/apikey/list", hosts: ["qianfan.baidubce.com"])
+        case .minimax:       return Spec(group: .domestic, baseURL: "https://api.minimaxi.com/v1", model: "MiniMax-Text-01", console: "https://platform.minimaxi.com/user-center/basic-information/interface-key", hosts: ["minimaxi.com", "minimax.io"])
         case .spark:         return Spec(group: .domestic, baseURL: "https://spark-api-open.xf-yun.com/v1", model: "lite", console: "https://console.xfyun.cn/services/bm35", hosts: ["xf-yun.com"])
-        case .stepfun:       return Spec(group: .domestic, baseURL: "https://api.stepfun.com/v1", model: "step-2-mini", console: "https://platform.stepfun.com/interface-key", hosts: ["stepfun"])
-        case .siliconflow:   return Spec(group: .domestic, baseURL: "https://api.siliconflow.cn/v1", model: "Qwen/Qwen3-8B", console: "https://cloud.siliconflow.cn/account/ak", hosts: ["siliconflow"])
+        case .stepfun:       return Spec(group: .domestic, baseURL: "https://api.stepfun.com/v1", model: "step-2-mini", console: "https://platform.stepfun.com/interface-key", hosts: ["stepfun.com"])
+        case .siliconflow:   return Spec(group: .domestic, baseURL: "https://api.siliconflow.cn/v1", model: "Qwen/Qwen3-8B", console: "https://cloud.siliconflow.cn/account/ak", hosts: ["siliconflow.cn", "siliconflow.com"])
         case .modelscope:    return Spec(group: .domestic, baseURL: "https://api-inference.modelscope.cn/v1", model: "Qwen/Qwen2.5-72B-Instruct", console: "https://modelscope.cn/my/myaccesstoken", hosts: ["modelscope.cn"])
         case .openai:        return Spec(group: .international, baseURL: "https://api.openai.com/v1", model: "gpt-4o-mini", console: "https://platform.openai.com/api-keys", hosts: ["api.openai.com"])
         case .claude:        return Spec(group: .international, baseURL: "https://api.anthropic.com/v1", model: "claude-3-5-haiku-latest", console: "https://console.anthropic.com/settings/keys", hosts: ["anthropic.com"])
@@ -631,8 +631,14 @@ public enum LLMQuickPreset: String, CaseIterable, Sendable {
 
     /// 根据接口地址域名自动反查对应的官方预设（供「获取 Key ↗」与快捷模版自动回显）
     public static func match(endpoint raw: String) -> LLMQuickPreset? {
-        let ep = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        guard !ep.isEmpty else { return nil }
-        return allCases.first { preset in preset.spec.hosts.contains { ep.contains($0) } }
+        let ep = raw.trimmed.lowercased()
+        guard let url = URL(string: ep.contains("://") ? ep : "https://" + ep),
+              var host = url.host, !host.isEmpty else { return nil }
+        if host.hasSuffix(".") { host.removeLast() }
+        // 中转站可在路径里携带官方地址。按主机名边界匹配，避免把它当成官方服务。
+        let localPort = url.port.flatMap { LLMProtocolHelpers.isLocalOrPrivateEndpoint(url.absoluteString) ? ":\($0)" : nil }
+        return allCases.first { preset in
+            preset.spec.hosts.contains { host == $0 || host.hasSuffix("." + $0) || $0 == localPort }
+        }
     }
 }

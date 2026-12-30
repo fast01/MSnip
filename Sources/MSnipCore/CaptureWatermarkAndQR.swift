@@ -86,7 +86,7 @@ public struct CaptureWatermarkConfig: Codable, Equatable, Sendable {
 
     /// 供水印渲染使用的最终文本：去首尾空白，空文案回落为 `MSnip`，开启「附加日期」时自动拼 ` · yyyy.MM.dd`
     public func resolvedText(now: Date = Date()) -> String {
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmed = text.trimmed
         let base = trimmed.isEmpty ? "MSnip" : trimmed
         guard includeDate else { return base }
         return "\(base) · \(Self.formatDate(now))"
@@ -104,7 +104,8 @@ public struct CaptureWatermarkConfig: Codable, Equatable, Sendable {
     }
 
     /// 采样选区内 6×6 网格像素估算底图明暗（Rec.709 相对亮度 < 0.52 视为深色），用于水印自适应高对比配色
-    public static func estimateIsDark(sampler: PixelSampler, selection: CGRect, scale: CGFloat) -> Bool {
+    public static func estimateIsDark(sampler: PixelSampler, selection: CGRect, scale: CGFloat,
+                                      annotations: [Annotation] = []) -> Bool {
         let s = max(1.0, scale)
         let minX = max(0, Int(round(selection.minX * s)))
         let minY = max(0, Int(round(selection.minY * s)))
@@ -112,6 +113,7 @@ public struct CaptureWatermarkConfig: Codable, Equatable, Sendable {
         let maxY = min(sampler.height - 1, Int(round(selection.maxY * s)) - 1)
         guard maxX >= minX, maxY >= minY else { return false }
 
+        let pixels = AnnotationPixels(sampler, masks: annotations.compactMap { SolidRedaction($0, scale: scale) })
         let grid = 6
         var lumaSum: Double = 0
         var count = 0
@@ -119,7 +121,7 @@ public struct CaptureWatermarkConfig: Codable, Equatable, Sendable {
             let py = minY + ((maxY - minY) * (2 * gy + 1)) / (2 * grid)
             for gx in 0..<grid {
                 let px = minX + ((maxX - minX) * (2 * gx + 1)) / (2 * grid)
-                let (r, g, b) = sampler.sampleRGB(px: px, py: py)
+                let (r, g, b) = pixels.sampleRGB(px: px, py: py)
                 lumaSum += (0.2126 * Double(r) + 0.7152 * Double(g) + 0.0722 * Double(b)) / 255.0
                 count += 1
             }
@@ -188,7 +190,7 @@ public struct DetectedBarcode: Equatable, Sendable {
     public static func deduplicated(_ rawItems: [DetectedBarcode]) -> [DetectedBarcode] {
         var kept: [DetectedBarcode] = []
         for item in rawItems {
-            let trimmed = item.payload.trimmingCharacters(in: .whitespacesAndNewlines)
+            let trimmed = item.payload.trimmed
             guard !trimmed.isEmpty else { continue }
             let normalized = DetectedBarcode(payload: trimmed, box: item.box, isQRCode: item.isQRCode)
             let isSpatialDup = kept.contains { existing in
@@ -442,7 +444,7 @@ public enum ParsedBarcodePayload: Equatable, Sendable {
     case text(String)
 
     public static func parse(_ rawInput: String) -> ParsedBarcodePayload {
-        let raw = rawInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        let raw = rawInput.trimmed
         let lower = raw.lowercased()
 
         // 1) HTTP / HTTPS 链接
@@ -479,7 +481,7 @@ public enum ParsedBarcodePayload: Equatable, Sendable {
 
         // 4) 电话 tel:
         if lower.hasPrefix("tel:") {
-            let num = String(raw.dropFirst(4)).trimmingCharacters(in: .whitespaces)
+            let num = String(raw.dropFirst(4)).trimmedSpaces
             if !num.isEmpty {
                 return .phone(number: num, raw: raw)
             }

@@ -220,13 +220,20 @@ brew install --cask xy-tuoren/msnip/msnip
 
 | 功能 | 默认快捷键 |
 | --- | --- |
-| [截图与标注](https://msnip.online/guides/mac-screenshot-shortcuts/) | `⌥A` 框选区域、窗口或控件，可用 12 种工具标注，也能在本机一键打码。`⌥W` 延时截图。 |
+| [截图与标注](https://msnip.online/guides/mac-screenshot-shortcuts/) | `⌥A` 框选区域、窗口或控件，可用 13 种工具标注，也能在本机一键打码。`⌥W` 延时截图。 |
 | [滚动长截图](https://msnip.online/guides/mac-scrolling-screenshot/) | `⌥F` 框选后，上下或左右滚动即可拼接。自动滚动时可随时手动接管。 |
 | [贴图与拼图](https://msnip.online/guides/mac-pin-screenshot/) | 框选后按 `P` 将截图置顶。按 `⌥Q` 打开暂存架，可将多张图拼成一张。 |
 | [识字与公式](https://msnip.online/guides/mac-ocr-latex-table/) | `⌥E` 离线识字，支持表格转 Markdown。用 `⌥A` 框选公式后按 `⇧T` 转成 LaTeX。 |
 | [划词与翻译](https://msnip.online/guides/mac-selection-translate/) | `⌥D` 截图翻译，`⌥X` 划词翻译，`⌥⇧X` 原地替换输入。拖选文字会弹出类 PopClip 的可定制动作条，支持搜索、开链接与本地路径、贴便签/色卡、暂存及追加/单行复制。 |
 | [录屏](https://msnip.online/guides/mac-gif-screen-recorder/) | `⌥R` 录制 GIF 或 MP4，可边录边画，录完再裁剪。MP4 可同时录制系统声音和麦克风。 |
 | [粘贴](https://msnip.online/guides/claude-code-paste-image/) | `⌘V` 在聊天窗口贴图片，在访达贴文件。在终端使用 Claude Code 或 Codex 时，贴出的是 PNG 路径。 |
+
+**标注技巧**
+
+- 在直线或箭头的样式栏打开折线模式。单击确定起点，继续单击加拐点，双击或按 `↩` 完成。`⌘Z` 或 `Delete` 退一个点，`Esc` 取消整条草稿。直接拖动仍可画单段。
+- 在「设置 → 通用 → 框选后默认工具」里，可以固定用矩形等工具，或沿用上次使用的工具。默认选「无」，框选后可直接拖动选区。启用工具时，按住空格键拖动也能移动选区。
+- 截图、贴图和图片编辑共用颜色和样式，线宽、字号、打码大小分别记忆。
+- 在马赛克的样式栏选「纯色遮挡」，用黑色、白色或自定义颜色框住要隐藏的内容，也可以点「一键隐码」。复制和保存时，色块会替换框内原始像素。自动识别可能有遗漏，分享前请检查遮挡范围。
 
 <a id="安装"></a>
 ## 直接下载与系统权限
@@ -274,7 +281,9 @@ bash scripts/install.sh --rebuild
 
 1. 在系统「隐私与安全性 › 辅助功能」允许 MSnip，并在「设置 › 识字与翻译」开启「选中文字后显示划词工具条」。
 2. 拖选文字或双击选词后松开（若只勾选了「打开链接」或「打开路径」，仅选中匹配内容时显示）。
-3. 部分应用不向辅助功能暴露选区（密码框会主动跳过），可按 `⌥X` 打开翻译小窗手动粘贴，图片或扫描件用 `⌥D` 框选翻译。工具条显示时连按两次 `Control` 可用键盘选择动作。
+3. 部分应用没有向辅助功能提供选文。请保持选中，按 `⌥X` 或从菜单栏打开「划词 / 文本翻译」。如果 MSnip 通过应用的「拷贝」菜单取到了普通文字并还原了剪贴板，小窗会为这个应用提示一次。确认应用名后即可开启，也可以点「×」跳过。开启后可立即撤销，以后也能从小窗左下角的「增强划词」更改选择。
+4. 默认划词只读选区。开启增强划词后，只有在该应用中读不到选区时才会尝试临时拷贝，可能误复制图片或表格，也可能留下剪贴板历史。终端的「选中即复制」仍可直接读取。密码框始终跳过。
+5. 仍读不到时可手动粘贴，图片或扫描件用 `⌥D` 框选翻译。工具条显示时连按两次 `Control` 可用键盘选择动作。
 
 </details>
 
@@ -340,7 +349,8 @@ bash scripts/bundle.sh --arch x86_64 # 交叉编译 Intel 版（解压约 4–5 
 
 ## 反馈、鸣谢与许可协议
 
-- 遇到问题或有建议欢迎 [提 Issue](https://github.com/xy-tuoren/MSnip/issues)（附上「设置 › 通用 › 复制诊断信息」便于定位）。
+- 可以先[搜索已有 Issue](https://github.com/xy-tuoren/MSnip/issues?q=is%3Aissue)，也可以用中文或英文[反馈问题、提出建议或咨询用法](https://github.com/xy-tuoren/MSnip/issues/new/choose)。
+- 反馈故障时，建议在问题发生后尽快通过「设置 › 通用 › 配置与诊断 › 复制诊断信息」获取报告。提交前请移除报告和附件中的个人信息与密钥。
 - 感谢 [LINUX DO](https://linux.do/) 社区各位佬友的反馈与建议，也感谢 macOS 效率工具生态中众多优秀作品的启发。
 - **许可协议**：采用 [PolyForm Noncommercial License 1.0.0](LICENSE)（SPDX：`PolyForm-Noncommercial-1.0.0`，源码公开）——允许个人、研究与非商业免费使用与保留声明的非商业分享；未经书面授权禁止商用、售卖、换皮分发或集成到付费产品。
 

@@ -139,7 +139,7 @@ enum InputReplacementService {
         }
         guard !Task.isCancelled, activeToken == token else { return }
 
-        let trimmedResult = res.translatedText.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedResult = res.translatedText.trimmed
         guard !trimmedResult.isEmpty else {
             pending.dismiss()
             showFailure(.translationFailed(L("译文为空")))
@@ -174,7 +174,7 @@ enum InputReplacementService {
             offerCopy(finalText, reason: failure)
         } else {
             onRecordHistory?(TextTranslationHistoryItem(
-                sourceText: snapshot.sourceText.trimmingCharacters(in: .whitespacesAndNewlines),
+                sourceText: snapshot.sourceText.trimmed,
                 translatedText: trimmedResult,
                 sourceLang: .auto,
                 targetLang: targetLang,
@@ -205,8 +205,7 @@ enum InputReplacementService {
             isCurrent: { isCurrent(focus, activity: activity) },
             verify: { all in await verifyFocus(focus, expected: expected, afterSelectAll: all) },
             send: { key in
-                isCurrent(focus, activity: activity) && AXIsProcessTrusted()
-                    && SelectionTextGrabber.postSyntheticCommandKey(key, to: focus.pid)
+                isCurrent(focus, activity: activity) && SelectionTextGrabber.postSyntheticCommandKey(key, to: focus.pid)
             },
             bundleID: NSRunningApplication(processIdentifier: focus.pid)?.bundleIdentifier
         )

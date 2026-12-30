@@ -1,16 +1,18 @@
 import CoreGraphics
 import Foundation
 
-/// 空选区与无法读取选区的含义不同。只有后者可以主动尝试复制。
+/// 明确的空选区和应用未提供选区不同。前者不能尝试菜单拷贝，遇到受保护内容立即停止。
 public enum SelectionReading: Equatable, Sendable {
     case text(String, range: NSRange? = nil, bounds: CGRect? = nil)
     case empty, unavailable, blocked
 }
 
 public enum SelectionBubbleStep: Equatable, Sendable {
-    case show, retry, fallback, stop
+    case show, retry, stop
     /// 终端程序自行高亮并复制，绝不能按拷贝菜单或发送按键。
-    case terminalCopy
+    case readTerminalCopy
+    /// 仅限用户明确开启的应用，且重试后仍未提供原生选区。
+    case copyFromMenu
 }
 
 extension SelectionGestureFilter {
@@ -73,38 +75,47 @@ extension SelectionGestureFilter {
         }
         return nil
     }
+}
 
-    public static func bubbleStep(
-        before: SelectionReading, after: SelectionReading, clickCount: Int, differentElement: Bool, final: Bool
-    ) -> SelectionBubbleStep {
-        bubbleStep(before: before, after: after, clickCount: clickCount, differentElement: differentElement,
-                   retrying: final ? after : nil, isTerminal: false)
+/// 一次松手后的检查。普通应用默认只读选区，终端可额外核对自行复制的内容。
+public struct SelectionBubbleInspection {
+    public static let finalDelayMS = 245
+    public static let delaysMS = [40, 120, finalDelayMS]
+    private let before: SelectionReading
+    private let clickCount: Int
+    public private(set) var canReadTerminalCopy: Bool
+    private var missingSelection = true
+
+    public init(before: SelectionReading, clickCount: Int, canReadTerminalCopy: Bool) {
+        self.before = before
+        self.clickCount = clickCount
+        self.canReadTerminalCopy = canReadTerminalCopy
+        if case .text = before { missingSelection = false }
     }
 
-    /// retrying 只记录松手后的第一次查询，不能把按下时的旧选区当作重试依据。
-    public static func bubbleStep(
-        before: SelectionReading, after: SelectionReading, clickCount: Int, differentElement: Bool,
-        retrying first: SelectionReading?, isTerminal: Bool
-    ) -> SelectionBubbleStep {
-        guard before != .blocked, first != .blocked else { return .stop }
+    public mutating func step(_ after: SelectionReading, differentElement: Bool, final: Bool,
+                              menuCopyAllowed: Bool = false) -> SelectionBubbleStep {
+        guard before != .blocked else { return .stop }
         switch after {
         case .blocked: return .stop
         case .empty, .unavailable:
-            guard let first else { return .retry }
-            if first == .unavailable && after == .unavailable { return .fallback }
-            guard isTerminal, first == .empty || first == .unavailable else { return .stop }
-            return .terminalCopy
+            if after == .empty { missingSelection = false }
+            guard final else { return .retry }
+            if missingSelection && menuCopyAllowed { return .copyFromMenu }
+            return canReadTerminalCopy ? .readTerminalCopy : .stop
         case .text(let text, let range, let bounds):
-            guard isValidBubbleSelection(text) else { return .stop }
+            // 旧选区随后消失时，也不能把别处写入的剪贴板当成新选区。
+            canReadTerminalCopy = false
+            missingSelection = false
+            guard SelectionGestureFilter.isValidBubbleSelection(text) else { return .stop }
             guard clickCount < 2, !differentElement,
                   case .text(let old, let oldRange, let oldBounds) = before, old == text else { return .show }
             if let range, let oldRange {
                 if range != oldRange { return .show }
-            } else if didWindowGeometryChange(before: oldBounds, after: bounds) {
+            } else if SelectionGestureFilter.didWindowGeometryChange(before: oldBounds, after: bounds) {
                 return .show
             }
-            // 松手首帧应用可能还没有更新选区。重试仍是原处的原文时，复制也只会得到旧选区。
-            return first == nil ? .retry : .stop
+            return final ? .stop : .retry
         }
     }
 }

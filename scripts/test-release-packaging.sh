@@ -10,13 +10,28 @@ fixture="$work/fixture"
 app="$fixture/Sources/MSnip"
 core="$fixture/Sources/MSnipCore"
 mkdir -p "$app" "$core/Foo" "$fixture/Sources/MSnipTests" "$fixture/Resources/en.lproj"
-echo '"测试" = "Test";' > "$fixture/Resources/en.lproj/Localizable.strings"
+# 同一译文对应两个不同的中文键。编号应与原文件的行序、字典的枚举顺序无关。
+cat > "$fixture/Resources/en.lproj/Localizable.strings" <<'STRINGS'
+"验证" = "Test";
+"测试" = "Test";
+"语言" = "Language";
+STRINGS
 echo 'func L(_ id: Int) -> Int { id }
-let sample = L("测试")' > "$core/Sample.swift"
+let sample = [L("验证"), L("测试"), L("语言")]' > "$core/Sample.swift"
 
 # 两条路径在旧版压平后都是 Core__Foo__Bar.swift。保留注释、字符串里的同名导入与反射示例。
-echo 'enum First { static let value = 1 }' > "$core/Foo/Bar.swift"
-echo 'enum Second { static let value = 2 }' > "$core/Foo__Bar.swift"
+cat > "$core/Foo/Bar.swift" <<'SWIFT'
+public enum First {
+    public static let value = 1
+    static let text = #"""
+public struct Literal {}
+package enum AlsoLiteral {}
+"""#
+    // public var example: String
+    /* outer /* public func inner() */ package var comment */
+}
+SWIFT
+echo 'package enum Second { static let value = 2 }' > "$core/Foo__Bar.swift"
 cat > "$app/main.swift" <<'SWIFT'
 import MSnipCore  // trailing comment
 /* @State Swift.dump(42) /* Mirror(reflecting: 42) */ */
@@ -31,15 +46,25 @@ print(First.value + Second.value, text)
 SWIFT
 build_localization_packer "$work"
 (cd "$fixture" && "$work/pack-localizations" "$work")
-grep -Fq 'let sample = L(0)' "$work/Sources/MSnipCore/Sample.swift"
-grep -Fq 'let sample = L("测试")' "$core/Sample.swift"
+grep -Fq 'let sample = [L(2), L(1), L(0)]' "$work/Sources/MSnipCore/Sample.swift"
+grep -Fq 'let sample = [L("验证"), L("测试"), L("语言")]' "$core/Sample.swift"
 prepare_release_package "$work" "$triple"
 check_release_reflection "$work" "$triple"
 cmp "$app/main.swift" "$work/Sources/MSnip/main.swift"
+# 没有 L() 的文件也要处理。只能修改单模块临时副本中的声明，保留注释、字符串和原始库接口。
+grep -Fq 'public enum First' "$core/Foo/Bar.swift"
+sed -e 's/^public enum First/enum First/' -e 's/    public static let value/    static let value/' \
+    "$core/Foo/Bar.swift" | cmp - "$work/Sources/MSnipCore/Foo/Bar.swift"
+grep -q '^enum Second ' "$work/Sources/MSnipCore/Foo__Bar.swift"
 build=(swift build -c release --package-path "$work" --product MSnip -Xswiftc -I -Xswiftc "$work/Imports")
 "${build[@]}"
 bin="$("${build[@]}" --show-bin-path)/MSnip"
 [[ "$("$bin")" == $'3 import MSnipCore\n@Environment String(reflecting: 42)' ]] || exit 1
+cp "$bin" "$work/stripped"
+strip_release_binary "$work/stripped" "$work"
+codesign --force --sign - "$work/stripped"
+codesign --verify --strict "$work/stripped"
+[[ "$("$work/stripped")" == "$("$bin")" ]] || exit 1
 
 # 生成文件若已被占用，原文件和临时副本都必须保留。
 echo 'struct Existing {}' > "$core/BundledLocalization.swift"

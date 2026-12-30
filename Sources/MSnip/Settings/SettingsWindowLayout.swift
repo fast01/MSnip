@@ -3,7 +3,7 @@ import CoreGraphics
 import Foundation
 import MSnipCore
 
-/// 精确锁定于 58pt 顶栏中轴线的原生风交通灯按钮（红关闭 / 黄最小化 / 绿缩放）
+/// 与设置顶栏中线对齐的窗口按钮（红关闭 / 黄最小化 / 绿缩放）
 final class GeekWindowCloseButton: NSView {
     enum Kind {
         case close
@@ -139,9 +139,11 @@ final class GeekWindowCloseButton: NSView {
 extension TranslationSettingsWindow {
     static let defaultWindowSize = NSSize(width: 840, height: 620)
     static let minWindowSize = NSSize(width: 620, height: 460)
+    static let topBarHeight: CGFloat = 50
+    static let footerBarHeight: CGFloat = 42
     static let tabSymbols = ["slider.horizontal.3", "command", "text.viewfinder", "cpu"]
-    static let savedSizeDefaultsKey = "MSnip.SettingsWindow.size"
-    static let pinnedDefaultsKey = "MSnip.SettingsWindow.pinned"
+    static var savedSizeDefaultsKey: String { "MSnip.SettingsWindow.size" }
+    static var pinnedDefaultsKey: String { "MSnip.SettingsWindow.pinned" }
 
     /// 宽窗保持 28pt 留白，缩窄至 620pt 时平滑收紧到 16pt，为内容腾出 24pt 呼吸空间
     static func adaptiveSidePad(for width: CGFloat) -> CGFloat {
@@ -176,7 +178,7 @@ extension TranslationSettingsWindow {
     }
 
     static func pageFrame(for size: NSSize) -> NSRect {
-        NSRect(x: 0, y: 58, width: size.width, height: size.height - 100)
+        NSRect(x: 0, y: topBarHeight, width: size.width, height: size.height - topBarHeight - footerBarHeight)
     }
 
     func layoutSettingsWindow() {
@@ -184,20 +186,25 @@ extension TranslationSettingsWindow {
         let W = max(Self.minWindowSize.width, root.bounds.width)
         let H = max(Self.minWindowSize.height, root.bounds.height)
 
-        topBarView?.frame = NSRect(x: 0, y: 0, width: W, height: 58)
+        topBarView?.frame = NSRect(x: 0, y: 0, width: W, height: Self.topBarHeight)
         layoutTopBar(width: W)
 
         let bodyFrame = Self.pageFrame(for: NSSize(width: W, height: H))
-        for page in loadedPages.values {
-            if page.frame != bodyFrame { page.frame = bodyFrame }
+        for (tab, page) in loadedPages {
+            layoutPage(page, tab: tab, frame: bodyFrame)
         }
-        footerBarView?.frame = NSRect(x: 0, y: H - 42, width: W, height: 42)
+        footerBarView?.frame = NSRect(x: 0, y: H - Self.footerBarHeight, width: W, height: Self.footerBarHeight)
         layoutFooterBar(width: W)
+    }
 
-        layoutGeneralPage(width: W)
-        layoutTranslationPage()
-        relayoutOCRLatexCards()
-        syncShortcutsResizeMetrics()
+    func layoutPage(_ page: NSView, tab: SettingsTab, frame: NSRect) {
+        if page.frame != frame { page.frame = frame }
+        switch tab {
+        case .general: layoutGeneralPage(width: frame.width)
+        case .shortcuts: syncShortcutsResizeMetrics()
+        case .ocrAndLatex: relayoutOCRLatexCards()
+        case .translation: layoutTranslationPage()
+        }
     }
 
     func layoutTopBar(width W: CGFloat) {
@@ -207,38 +214,31 @@ extension TranslationSettingsWindow {
               let tabSeg = tabSegment,
               let brand = brandTitleView else { return }
 
-        let sidePad = Self.adaptiveSidePad(for: W)
-        let tightRight = W < 700
-        let btnSize: CGFloat = tightRight ? 28 : 30
-        let btnY: CGFloat = round((58 - btnSize) * 0.5)
-        let step = btnSize + (tightRight ? 2 : 4)
+        let midY = Self.topBarHeight / 2
+        // 最右图钉与最左关闭按钮到窗口边缘的留白相近。窄窗只收紧间距，保留点击面积。
+        let buttonSide: CGFloat = 30
+        let step = buttonSide + min(9, max(0, W - Self.minWindowSize.width) / 8)
+        pinBtn.frame = NSRect(x: W - 22 - buttonSide / 2, y: midY - buttonSide / 2, width: buttonSide, height: buttonSide)
+        githubBtn.frame = pinBtn.frame.offsetBy(dx: -round(step), dy: 0)
+        themeBtn.frame = pinBtn.frame.offsetBy(dx: -round(step * 2), dy: 0)
 
-        pinBtn.frame = NSRect(x: W - sidePad - btnSize, y: btnY, width: btnSize, height: btnSize)
-        githubBtn.frame = pinBtn.frame.offsetBy(dx: -step, dy: 0)
-        themeBtn.frame = githubBtn.frame.offsetBy(dx: -step, dy: 0)
+        // 先按完整版本号排版。长译文放不下时先去掉图标，最后才压缩版本入口。
+        let sideGap: CGFloat = 10
+        let room = themeBtn.frame.minX - brand.frame.minX - sideGap * 2
+        let fullRoom = room - brand.expandedWidth
+        // 首次载入页面也会重新布局。量好再赋值，避免临时换图标打断滑块动画。
+        tabSeg.symbols = tabSeg.proportionalFittingWidth(with: Self.tabSymbols) <= fullRoom ? Self.tabSymbols : nil
+        let needed = tabSeg.proportionalFittingWidth
+        brand.isCompactMode = needed > fullRoom
+        let brandW = brand.brandContentMaxX
+        brand.frame.size.width = brandW + 4 // 给更新提示点留出绘制空间
 
-        brand.isCompactMode = W < 720
-        let brandW = ceil(brand.brandContentMaxX) + 8
-        brand.frame = NSRect(x: 76, y: 0, width: max(54, brandW), height: 58)
-
-        let sideGap: CGFloat = tightRight ? 10 : 14
-        let minLeft = ceil(brand.frame.minX + brand.brandContentMaxX) + sideGap
-        let maxRight = themeBtn.frame.minX - sideGap
-        let avail = max(200, maxRight - minLeft)
-        tabSeg.symbols = Self.tabSymbols
-        if tabSeg.proportionalFittingWidth > avail {
-            tabSeg.symbols = nil
-        }
-        let fitW = tabSeg.fittingWidth
-        let idealTabW: CGFloat = (fitW <= avail && fitW <= 432)
-            ? min(432, max(fitW + 4, 396))
-            : min(432, max(396, ceil(tabSeg.proportionalFittingWidth) + 28))
-        let tabW = min(idealTabW, avail)
-        let centeredX = round((W - tabW) * 0.5)
-        let tabX: CGFloat = (maxRight - tabW >= minLeft)
-            ? min(max(minLeft, centeredX), maxRight - tabW)
-            : minLeft
-        tabSeg.frame = NSRect(x: tabX, y: 12, width: tabW, height: 34)
+        // 单行版以两侧组件之间的可用区域为中心，左右留白等距。
+        let available = room - brandW
+        let tabW = min(available, max(372, needed + 14))
+        let tabX = round(brand.frame.minX + brandW + sideGap + (available - tabW) / 2)
+        let hitHeight: CGFloat = 34
+        tabSeg.frame = NSRect(x: tabX, y: midY - hitHeight / 2, width: tabW, height: hitHeight)
     }
 
     func layoutFooterBar(width W: CGFloat) {
@@ -348,7 +348,7 @@ extension TranslationSettingsWindow {
         if let defBtn = setDefaultBtn {
             let btnW = defBtn.widthFitting(atLeast: 92)
             defBtn.frame = NSRect(x: contentW - rightPad - btnW, y: 15, width: btnW, height: 30)
-            let hdrW = max(80, defBtn.frame.minX - rightPad - 10)
+            let hdrW = max(80, (defBtn.isHidden ? contentW - rightPad : defBtn.frame.minX - 10) - rightPad)
             detailHeaderTitle?.frame.origin.x = rightPad
             detailHeaderTitle?.frame.size.width = hdrW
             detailHeaderSubtitle?.frame.origin.x = rightPad
@@ -565,7 +565,7 @@ extension TranslationSettingsWindow {
         isSuppressingAutoClose = true
         autoCloseGraceToken &+= 1
         let token = autoCloseGraceToken
-        DispatchQueue.main.asyncAfter(deadline: .now() + duration) { [weak self] in
+        DispatchQueue.mainAfter(duration) { [weak self] in
             guard let self, self.autoCloseGraceToken == token else { return }
             self.isSuppressingAutoClose = false
         }

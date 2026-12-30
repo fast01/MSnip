@@ -399,6 +399,11 @@ extension GeekTheme {
     }
 
     @inline(never)
+    static func drawText(_ text: String, in rect: CGRect, font: NSFont, color: NSColor) {
+        drawText(text, in: rect, font: font, color: color, align: .left)
+    }
+
+    @inline(never)
     static func drawText(
         _ text: String,
         in rect: CGRect,
@@ -584,7 +589,7 @@ extension GeekTheme {
     }
 }
 
-/// 顶栏左侧品牌与版本微胶囊标识（与关闭圆点及中间分段切换共享绝对中轴）；有新版本时高亮提示并直达更新，否则点胶囊手动检查更新
+/// 设置顶栏的单行应用名和版本号。版本号平时用次要文字，悬停或有更新时高亮。
 final class GeekBrandTitleView: NSView {
     let versionText: String
     /// 检测到可升级的新版本号（如 "1.0.4"）；非空时高亮版本胶囊并显示更新提示点与上箭头
@@ -604,7 +609,7 @@ final class GeekBrandTitleView: NSView {
             refreshToolTip()
         }
     }
-    /// 窄窗紧凑态：无更新时隐藏版本微胶囊仅留 MSnip；有更新时缩为紧致上箭头微胶囊
+    /// 窄窗确实放不下时，保留可点的应用名，或显示更新箭头。
     var isCompactMode: Bool = false {
         didSet {
             guard isCompactMode != oldValue else { return }
@@ -613,14 +618,14 @@ final class GeekBrandTitleView: NSView {
             needsDisplay = true
         }
     }
-    /// 点击版本胶囊时回调（有新版本时直达更新，否则手动检查更新）；为 nil 时胶囊只作展示
+    /// 有新版本时直达更新，否则手动检查更新。
     var onVersionClick: (() -> Void)? {
         didSet { window?.invalidateCursorRects(for: self); updateTrackingAreas(); refreshToolTip() }
     }
     private var versionHovered = false { didSet { if versionHovered != oldValue { needsDisplay = true } } }
     private var versionPressed = false { didSet { if versionPressed != oldValue { needsDisplay = true } } }
-    private let brandFont = NSFont.systemFont(ofSize: 15.0, weight: .bold)
-    private let verFont = NSFont.monospacedSystemFont(ofSize: 11.0, weight: .medium)
+    private let brandFont = NSFont.systemFont(ofSize: 14, weight: .bold)
+    private let verFont = NSFont.monospacedSystemFont(ofSize: 10, weight: .regular)
     override var isFlipped: Bool { true }
     init(frame: NSRect, version: String) {
         self.versionText = version
@@ -628,31 +633,32 @@ final class GeekBrandTitleView: NSView {
     }
     @available(*, unavailable) required convenience init?(coder: NSCoder) { fatalError() }
 
-    private var brandWidth: CGFloat { GeekTheme.measureTextWidth("MSnip", font: brandFont) }
-    private var showsVersionPill: Bool { !isCompactMode || availableUpdateVersion != nil }
-    var versionPillRect: CGRect {
-        let pillH: CGFloat = 20
+    private let brandWidth: CGFloat = 48
+    private var showsVersion: Bool { !isCompactMode || availableUpdateVersion != nil }
+    // 普通数字的点击范围包含两边的留白，出现蓝色更新按钮时要另外留出与应用名的间隔。
+    private var versionX: CGFloat { brandWidth + (availableUpdateVersion == nil ? -2 : 4) }
+    var expandedWidth: CGFloat {
+        let width = max(48, ceil(GeekTheme.measureTextWidth(versionText, font: verFont)) + 10)
+        return versionX + width + (availableUpdateVersion == nil ? 0 : 13)
+    }
+    private var versionPillRect: CGRect {
+        let pillH: CGFloat = 22
         let pillY = GeekTheme.snap((bounds.height - pillH) * 0.5)
-        if isCompactMode && availableUpdateVersion != nil {
-            return CGRect(x: GeekTheme.snap(brandWidth + 7), y: pillY, width: 24, height: pillH)
-        }
-        let iconExtra: CGFloat = availableUpdateVersion != nil ? 13 : 0
-        let pillW = ceil(GeekTheme.measureTextWidth(versionText, font: verFont)) + 12 + iconExtra
-        return CGRect(x: GeekTheme.snap(brandWidth + 8), y: pillY, width: pillW, height: pillH)
+        return CGRect(x: versionX, y: pillY, width: isCompactMode ? 24 : expandedWidth - versionX, height: pillH)
     }
     var interactiveRect: CGRect {
-        showsVersionPill
+        showsVersion
             ? versionPillRect
-            : CGRect(x: 0, y: GeekTheme.snap((bounds.height - 24) * 0.5), width: ceil(brandWidth) + 2, height: 24)
+            : CGRect(x: 0, y: GeekTheme.snap((bounds.height - 24) * 0.5), width: brandWidth, height: 24)
     }
     var brandContentMaxX: CGFloat {
-        showsVersionPill ? versionPillRect.maxX : ceil(brandWidth)
+        showsVersion ? versionPillRect.maxX : brandWidth
     }
 
     private var currentHoverTip: String? {
         if let update = availableUpdateVersion {
             let header = L("发现新版本 v%@ · 点击更新", update)
-            if let notes = availableUpdateNotes?.trimmingCharacters(in: .whitespacesAndNewlines), !notes.isEmpty {
+            if let notes = availableUpdateNotes?.trimmed, !notes.isEmpty {
                 return "\(header)\n\n\(notes)"
             }
             return header
@@ -706,21 +712,17 @@ final class GeekBrandTitleView: NSView {
 
     override func draw(_ dirtyRect: NSRect) {
         guard let ctx = NSGraphicsContext.current?.cgContext else { return }
-        let bw = brandWidth
-        GeekTheme.drawText("MSnip", in: CGRect(x: 0, y: 0, width: bw + 2, height: bounds.height), font: brandFont, color: GeekTheme.inkPrimary)
-        guard showsVersionPill else { return }
+        GeekTheme.drawText("MSnip", in: CGRect(x: 0, y: 0, width: brandWidth, height: bounds.height),
+                           font: brandFont, color: GeekTheme.inkPrimary, align: .center)
+        guard showsVersion else { return }
 
         let pillR = versionPillRect
         let hasUpdate = (availableUpdateVersion != nil)
         let active = versionHovered || versionPressed
-        let fillColor: NSColor = hasUpdate
-            ? (active ? GeekTheme.accent.withAlphaComponent(0.20) : GeekTheme.accentSoft)
-            : (active ? GeekTheme.accentSoft : GeekTheme.pillSubtle)
-        let strokeColor: NSColor = hasUpdate
-            ? (active ? GeekTheme.accent : GeekTheme.accent.withAlphaComponent(0.72))
-            : (active ? GeekTheme.accent : GeekTheme.border)
-        ctx.drawRoundedRect(pillR, radius: 5.5, fill: fillColor.cgColor, stroke: strokeColor.cgColor, lineWidth: hasUpdate ? (active ? 1.0 : 0.85) : 0.75)
-
+        if hasUpdate || active {
+            let fill = versionPressed ? GeekTheme.accent.withAlphaComponent(0.20) : GeekTheme.accentSoft
+            ctx.fillRoundedRect(hasUpdate ? pillR : pillR.insetBy(dx: 3, dy: 1), radius: 5.5, color: fill.cgColor)
+        }
         if hasUpdate {
             if isCompactMode {
                 GeekTheme.drawSymbol("arrow.up", pointSize: 9.5, weight: .bold, in: pillR, tint: GeekTheme.accent)
@@ -740,7 +742,9 @@ final class GeekBrandTitleView: NSView {
             ctx.fillEllipse(in: CGRect(x: cx - 2.5, y: cy - 2.5, width: 5.0, height: 5.0))
             ctx.restoreGState()
         } else {
-            GeekTheme.drawText(versionText, in: pillR, font: verFont, color: active ? GeekTheme.accent : GeekTheme.inkMuted, align: .center)
+            let normal = GeekTheme.usesGlassSurface ? GeekTheme.inkMuted : GeekTheme.inkSecondary
+            GeekTheme.drawText(versionText, in: pillR.offsetBy(dx: 0, dy: 0.5), font: verFont,
+                               color: active ? GeekTheme.accent : normal, align: .center)
         }
     }
 }

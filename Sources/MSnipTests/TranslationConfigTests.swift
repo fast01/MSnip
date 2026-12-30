@@ -562,18 +562,8 @@ func testTranslationConfigAndModels() {
           && SelectionGestureFilter.allowsOptionSelectionDrag(forBundleID: "com.todesktop.230313mzl4w4u92")
           && !SelectionGestureFilter.allowsOptionSelectionDrag(forBundleID: "com.apple.Safari"),
           "终端与代码编辑器应允许 ⌥ 拖选（兼容 Claude Code / tmux 鼠标模式），浏览器仍阻止 ⌥ 拖选")
-    check(SelectionGestureFilter.allowsClipboardBubbleFallback(forBundleID: "com.mitchellh.ghostty")
-          && SelectionGestureFilter.allowsClipboardBubbleFallback(forBundleID: "com.electron.lark")
-          && !SelectionGestureFilter.allowsClipboardBubbleFallback(forBundleID: "com.apple.finder")
-          && !SelectionGestureFilter.allowsClipboardBubbleFallback(forBundleID: "com.figma.Desktop")
-          && !SelectionGestureFilter.allowsClipboardBubbleFallback(forBundleID: "com.1password.1password"),
-          "悬浮译标无损兜底应放行终端与 Electron，排除访达、画布软件与密码管理器")
-
     // 11.5) 借剪贴板复制 / 粘贴时只在目标是文字元素时合成按键（#27：远程桌面会把合成的 ⌘C 转发成裸字符 c）
     let cursorID = "com.todesktop.230313mzl4w4u92"
-    check(SelectionGestureFilter.allowsClipboardBubbleFallback(forBundleID: cursorID)
-          && SelectionGestureFilter.allowsClipboardBubbleFallback(forBundleID: "com.netease.uuremote"),
-          "悬浮译标兜底不再按远程软件名单排除，Cursor（包名含 todesk 子串）不能被误伤")
     check(SelectionGestureFilter.isTextElementRole("AXTextArea")
           && SelectionGestureFilter.isTextElementRole("AXTextField")
           && SelectionGestureFilter.isTextElementRole("AXStaticText")

@@ -137,15 +137,7 @@ final class LanguagePickerPopover: NSObject, NSTableViewDataSource, NSTableViewD
         let scroll = NSScrollView(frame: NSRect(x: 6, y: 72, width: W - 12, height: H - 80))
         scroll.configureOverlayScroll()
 
-        let tv = GeekClickableTableView(frame: NSRect(origin: .zero, size: scroll.contentSize))
-        tv.style = .plain
-        tv.headerView = nil
-        tv.backgroundColor = .clear
-        tv.intercellSpacing = NSSize(width: 0, height: 1)
-        tv.selectionHighlightStyle = .none
-        let col = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("LangCol"))
-        col.width = scroll.contentSize.width
-        tv.addTableColumn(col)
+        let tv = GeekClickableTableView(in: scroll, columnID: "LangCol", rowSpacing: 1)
         tv.dataSource = self
         tv.delegate = self
         tv.onRowClicked = { [weak self] row in self?.commitRow(at: row) }
@@ -181,7 +173,7 @@ final class LanguagePickerPopover: NSObject, NSTableViewDataSource, NSTableViewD
     }
 
     private func rebuildRows(query: String) {
-        let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        let q = query.trimmed
         var built: [RowItem] = []
 
         switch mode {
@@ -223,7 +215,7 @@ final class LanguagePickerPopover: NSObject, NSTableViewDataSource, NSTableViewD
 
     func control(_ control: NSControl, textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
         if commandSelector == #selector(NSResponder.insertNewline(_:)) {
-            let q = searchField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+            let q = searchField.stringValue.trimmed
             guard !q.isEmpty else { return false }
             let firstStandard = rows.compactMap { item -> String? in
                 if case .option(let raw, _, _, let isCustom) = item, !isCustom { return raw }
@@ -285,12 +277,13 @@ final class LanguagePickerPopover: NSObject, NSTableViewDataSource, NSTableViewD
             }
             let selected = (!isCustomAct && raw == currentRaw)
             let highlightAccent = isCustomAct, dark = isDark
-            let v = GeekCustomDrawView(tracksHover: true, pointingHandCursor: true) { view, ctx, b in
+            let v = GeekCustomDrawView(pointingHandCursor: true) { [weak table = tableView as? GeekClickableTableView] _, ctx, b in
                 let r = b.insetBy(dx: 6, dy: 1.5)
-                if selected || view.isHovered || highlightAccent {
+                let hovered = table?.hoveredRow == row
+                if selected || hovered || highlightAccent {
                     let fill: NSColor = selected
                         ? (dark ? GeekTheme.accentSoft : MSnipUITheme.activeSoftFill)
-                        : (view.isHovered ? (dark ? GeekTheme.controlHover : MSnipUITheme.hoverFill) : (dark ? NSColor(white: 1, alpha: 0.03) : MSnipUITheme.subtleFill))
+                        : (hovered ? (dark ? GeekTheme.controlHover : MSnipUITheme.hoverFill) : (dark ? NSColor(white: 1, alpha: 0.03) : MSnipUITheme.subtleFill))
                     ctx.fillRoundedRect(r, radius: 7.0, color: fill.cgColor)
                 }
                 let accent = dark ? GeekTheme.accent : MSnipUITheme.accent

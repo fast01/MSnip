@@ -125,14 +125,7 @@ final class ProviderAddAndPresetPopover: NSObject, NSTableViewDataSource, NSTabl
         let scroll = NSScrollView(frame: NSRect(x: 4, y: listTopY + 2, width: W - 8, height: H - listTopY - 6))
         scroll.configureOverlayScroll()
 
-        let tv = GeekClickableTableView(frame: NSRect(origin: .zero, size: scroll.contentSize))
-        tv.style = .plain
-        tv.headerView = nil; tv.backgroundColor = .clear
-        tv.intercellSpacing = NSSize(width: 0, height: 2)
-        tv.selectionHighlightStyle = .none
-        let col = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("ProvPickCol"))
-        col.width = scroll.contentSize.width
-        tv.addTableColumn(col)
+        let tv = GeekClickableTableView(in: scroll, columnID: "ProvPickCol", rowSpacing: 2)
         tv.dataSource = self; tv.delegate = self
         tv.onRowClicked = { [weak self] row in self?.commitRow(at: row) }
         scroll.documentView = tv
@@ -148,7 +141,7 @@ final class ProviderAddAndPresetPopover: NSObject, NSTableViewDataSource, NSTabl
     }
 
     private func rebuildRows(query rawQuery: String) {
-        let q = rawQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let q = rawQuery.trimmed.lowercased()
         var built: [Row] = []
 
         func matches(_ opt: PickOption) -> Bool {
@@ -286,9 +279,9 @@ final class ProviderAddAndPresetPopover: NSObject, NSTableViewDataSource, NSTabl
             let badge = opt.isCurrent ? L("✓ 当前") : opt.badge
             let badgeColor = opt.isCurrent ? GeekTheme.emerald : opt.badgeColor
             let selected = opt.isCurrent
-            let v = GeekCustomDrawView(tracksHover: true, pointingHandCursor: true) { view, ctx, b in
+            let v = GeekCustomDrawView(pointingHandCursor: true) { [weak table = tableView as? GeekClickableTableView] _, ctx, b in
                 let r = b.insetBy(dx: 6, dy: 1.5)
-                if selected || view.isHovered {
+                if selected || table?.hoveredRow == row {
                     ctx.fillRoundedRect(r, radius: 8.0, color: (selected ? GeekTheme.accentSoft : GeekTheme.controlHover).cgColor)
                 }
                 let iconBox = CGRect(x: 14, y: GeekTheme.snap((b.height - 28) * 0.5), width: 28, height: 28)

@@ -5,7 +5,7 @@ import MSnipCore
 
 /// 极客微按钮（13pt 清晰字号，图标真实墨迹宽度与文字整体光学居中）
 final class GeekButton: NSView {
-    enum Style { case ghost, subtle, accent, emeraldSoft, amberSoft, dangerSoft, primary }
+    enum Style { case ghost, dangerGhost, subtle, accent, emeraldSoft, amberSoft, dangerSoft, primary }
     var title: String { didSet { if usesResultStyle { invalidateIntrinsicContentSize() }; needsDisplay = true } }
     var symbolName: String? { didSet { if usesResultStyle { invalidateIntrinsicContentSize() }; needsDisplay = true } }
     var style: Style { didSet { needsDisplay = true } }
@@ -16,6 +16,7 @@ final class GeekButton: NSView {
     var isBorderless = false { didSet { needsDisplay = true } }
     var isToggledOn: Bool = false { didSet { needsDisplay = true } }
     var isPrimaryAccent: Bool = false { didSet { needsDisplay = true } }
+    var usesMonochromePill = false { didSet { invalidateIntrinsicContentSize(); needsDisplay = true } }
     var pillHeight: CGFloat = 28 { didSet { invalidateIntrinsicContentSize(); needsDisplay = true } }
     var fontSize: CGFloat = 12 { didSet { invalidateIntrinsicContentSize(); needsDisplay = true } }
     /// 仅结果窗口启用，设置和其他面板保持各自的尺寸。
@@ -29,7 +30,13 @@ final class GeekButton: NSView {
     var acceptsInactiveClick = false
     var customIconDrawer: ((CGContext, CGRect, NSColor) -> Void)? { didSet { needsDisplay = true } }
     var onClick: (() -> Void)?
-    private(set) var hovered = false { didSet { if oldValue != hovered { needsDisplay = true } } }
+    private(set) var hovered = false {
+        didSet {
+            guard oldValue != hovered else { return }
+            if style == .dangerGhost { MSnipUITheme.crossfadeSettings(self, duration: 0.10) }
+            needsDisplay = true
+        }
+    }
     private var hoverToolTip: String?
     override var toolTip: String? {
         get { hoverToolTip }
@@ -59,7 +66,7 @@ final class GeekButton: NSView {
     }
     override func mouseExited(with event: NSEvent) {
         hovered = false
-        FloatingTooltipHUD.hide(for: self)
+        FloatingTooltipHUD.endHover(for: self)
     }
     override var intrinsicContentSize: NSSize {
         usesResultStyle ? resultIntrinsicContentSize : super.intrinsicContentSize
@@ -101,7 +108,7 @@ final class GeekButton: NSView {
 
     private var titleFont: NSFont {
         mono ? .monospacedSystemFont(ofSize: 12.0, weight: .medium)
-            : .systemFont(ofSize: 12.5, weight: (style == .subtle || style == .ghost) ? .medium : .semibold)
+            : .systemFont(ofSize: 12.5, weight: (style == .subtle || style == .ghost || style == .dangerGhost) ? .medium : .semibold)
     }
 
     private var shortcutFont: NSFont { .systemFont(ofSize: 10.5, weight: .medium) }
@@ -160,6 +167,10 @@ final class GeekButton: NSView {
             ctx.drawRoundedRect(r, radius: 7.0, fill: GeekTheme.danger.withAlphaComponent(hovered ? 0.24 : 0.14).cgColor,
                                 stroke: GeekTheme.danger.withAlphaComponent(0.50).cgColor)
             fg = GeekTheme.danger
+        case .dangerGhost:
+            let lit = hovered && isEnabled
+            if lit { ctx.fillRoundedRect(r, radius: 7, color: GeekTheme.danger.withAlphaComponent(0.09).cgColor) }
+            fg = lit ? GeekTheme.danger : GeekTheme.inkSecondary
         case .accent:
             ctx.drawRoundedRect(r, radius: 7.0, fill: (hovered ? GeekTheme.accent.withAlphaComponent(0.26) : GeekTheme.accentSoft).cgColor,
                                 stroke: GeekTheme.accent.withAlphaComponent(0.55).cgColor)
@@ -377,6 +388,7 @@ final class GeekDropdownPill: NSView {
 /// 翻译服务列表行视图（38px 行高 + 悬停柔和底色 + 清晰「使用中 / 已就绪 / 填 Key」状态胶囊）
 final class ProviderRowCellView: NSTableCellView {
     let titleText: String
+    let badgeText: String
     let isPrimary: Bool
     let isReady: Bool
     private let isRowSelected: Bool
@@ -384,8 +396,9 @@ final class ProviderRowCellView: NSTableCellView {
     private var hovered = false { didSet { if oldValue != hovered { needsDisplay = true } } }
     override var isFlipped: Bool { true }
 
-    init(title: String, isPrimary: Bool, isReady: Bool, isSelected: Bool, dotColor: NSColor, fullTooltip: String? = nil) {
+    init(title: String, badge: String, isPrimary: Bool, isReady: Bool, isSelected: Bool, dotColor: NSColor, fullTooltip: String? = nil) {
         self.titleText = title
+        self.badgeText = badge
         self.isPrimary = isPrimary
         self.isReady = isReady
         self.isRowSelected = isSelected
@@ -411,7 +424,6 @@ final class ProviderRowCellView: NSTableCellView {
         let showBadge = bounds.width >= 186
         var titleMaxX = bounds.width - 8
         if showBadge {
-            let badgeText: String = isPrimary ? L("使用中") : (isReady ? L("已就绪") : L("填 Key"))
             let badgeBg: NSColor = isPrimary ? GeekTheme.emeraldSoft : (isReady ? GeekTheme.accentSoft : GeekTheme.pillSubtle)
             let badgeFg: NSColor = isPrimary ? GeekTheme.emerald : (isReady ? GeekTheme.accent : GeekTheme.inkMuted)
             let bw: CGFloat = 44, bh: CGFloat = 20
@@ -480,7 +492,7 @@ final class GeekInputBox: NSView, NSViewToolTipOwner, SurfaceRefreshable {
     func view(_ view: NSView, stringForToolTip tag: NSView.ToolTipTag, point: NSPoint, userData data: UnsafeMutableRawPointer?) -> String {
         guard !(field is NSSecureTextField) else { return "" }
         if let hint = hintToolTip, !hint.isEmpty { return hint }
-        return field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        return field.stringValue.trimmed
     }
 
     override func viewDidMoveToWindow() {
@@ -553,31 +565,35 @@ enum GeekDotLabel {
         return v
     }
 
+    private static let detailFont = NSFont.systemFont(ofSize: 12.5, weight: .medium)
+
+    /// 状态固定靠右。同行的操作按钮留在状态左侧，按钮和行共用父视图。
     @inline(never)
-    static func update(_ view: GeekCustomDrawView, dotColor: NSColor, text: String, detail: String = "", alignDetailRight: Bool = true) {
-        view.onDraw = { _, ctx, b in
-            drawRow(ctx: ctx, bounds: b, dotColor: dotColor, text: text, detail: detail, alignDetailRight: alignDetailRight)
+    static func update(_ view: GeekCustomDrawView, dotColor: NSColor, text: String, detail: String = "", action: GeekButton? = nil) {
+        let detailWidth = GeekTheme.measureTextWidth(detail, font: detailFont)
+        let trailing = detail.isEmpty ? 0 : detailWidth + 22
+        if let action {
+            let w = action.widthFitting(atLeast: 84)
+            action.frame = NSRect(x: view.frame.maxX - trailing - w, y: view.frame.midY - 14, width: w, height: 28)
+        }
+        view.onDraw = { [weak action] _, ctx, bounds in
+            let buttonWidth = action?.frame.width ?? 0
+            MSnipUITheme.drawStatusDot(ctx: ctx, center: CGPoint(x: 6, y: bounds.midY), color: dotColor, halo: true)
+            let titleWidth = bounds.width - 20 - buttonWidth - trailing - (buttonWidth > 0 ? 8 : 2)
+            GeekTheme.drawText(text, in: CGRect(x: 20, y: 0, width: titleWidth, height: bounds.height),
+                               font: .systemFont(ofSize: 13.5), color: GeekTheme.inkPrimary)
+            guard !detail.isEmpty else { return }
+            let status = CGRect(x: bounds.maxX - detailWidth, y: 0, width: detailWidth, height: bounds.height)
+            if action?.style == .dangerGhost {
+                ctx.setFillColor(GeekTheme.divider.cgColor)
+                ctx.fill(CGRect(x: status.minX - 17, y: bounds.midY - 7, width: 1, height: 14))
+            }
+            GeekTheme.drawText(detail, in: status, font: detailFont, color: dotColor, align: .right)
         }
         view.setAccessibilityElement(!text.isEmpty)
         view.setAccessibilityRole(.staticText)
         view.setAccessibilityValue(detail.isEmpty ? text : "\(text), \(detail)")
         view.needsDisplay = true
-    }
-
-    @inline(never)
-    static func drawRow(ctx: CGContext, bounds: CGRect, dotColor: NSColor, text: String, detail: String, alignDetailRight: Bool) {
-        MSnipUITheme.drawStatusDot(ctx: ctx, center: CGPoint(x: 6, y: bounds.midY), color: dotColor, halo: true)
-        let titleFont = NSFont.systemFont(ofSize: 13.5, weight: .regular)
-        let tW = GeekTheme.measureTextWidth(text, font: titleFont)
-        GeekTheme.drawText(text, in: CGRect(x: 20, y: 0, width: max(20, bounds.width - 22), height: bounds.height), font: titleFont, color: GeekTheme.inkPrimary)
-        if !detail.isEmpty {
-            let detFont = NSFont.systemFont(ofSize: 12.5, weight: .medium)
-            if alignDetailRight {
-                GeekTheme.drawText(detail, in: CGRect(x: 20 + tW + 8, y: 0, width: max(20, bounds.width - 28 - tW), height: bounds.height), font: detFont, color: dotColor, align: .right)
-            } else {
-                GeekTheme.drawText(detail, in: CGRect(x: 20 + tW + 12, y: 0, width: max(20, bounds.width - 32 - tW), height: bounds.height), font: detFont, color: dotColor)
-            }
-        }
     }
 }
 

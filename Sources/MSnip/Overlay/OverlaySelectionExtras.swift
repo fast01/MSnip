@@ -184,8 +184,16 @@ extension OverlayView {
     }
 
 
-    /// 估算当前选区底图明暗（同一选区缓存复用，零重复采样）
-    func selectionIsDarkForWatermark(sel: CGRect) -> Bool {
+    /// 没有遮挡时可按选区缓存。拖动中的遮挡只用于预览，不能参与导出。
+    func selectionIsDarkForWatermark(sel: CGRect, draft: Annotation? = nil) -> Bool {
+        if let draft, case .solidRedaction = draft.payload {
+            return CaptureWatermarkConfig.estimateIsDark(sampler: snapshot.sampler, selection: sel,
+                                                         scale: snapshot.scaleFactor, annotations: doc.objects + [draft])
+        }
+        if doc.objects.contains(where: { $0.sourceTool == .solidRedaction }) {
+            return CaptureWatermarkConfig.estimateIsDark(sampler: snapshot.sampler, selection: sel,
+                                                         scale: snapshot.scaleFactor, annotations: doc.objects)
+        }
         if let cached = cachedSelectionIsDark, cached.rect == sel { return cached.isDark }
         let dark = CaptureWatermarkConfig.estimateIsDark(sampler: snapshot.sampler, selection: sel, scale: snapshot.scaleFactor)
         cachedSelectionIsDark = (sel, dark)
@@ -195,7 +203,7 @@ extension OverlayView {
     /// 在覆盖层选区内绘制与导出 100% 像素对齐的实时快捷水印（必须在圆角裁剪区域内、标注绘制之后调用）
     func drawLiveWatermarkIfNeeded(in ctx: CGContext, sel: CGRect, cornerRadius: CGFloat) {
         guard activeWatermarkStyle != .none, !isRecordingMode else { return }
-        let isDark = selectionIsDarkForWatermark(sel: sel)
+        let isDark = selectionIsDarkForWatermark(sel: sel, draft: draftAnnotation)
         ctx.saveGState()
         ctx.translateBy(x: sel.minX, y: sel.maxY)
         ctx.scaleBy(x: 1.0, y: -1.0)
@@ -345,7 +353,7 @@ extension OverlayView {
             return
         }
         deactivateInPlaceTranslate()
-        selection = hit.localRect
+        selectCaptureRegion(hit.localRect)
         ToastHUD.show(message: L("已对齐窗口：%@（⌥+点击可直出透明阴影图）", hit.ownerName.isEmpty ? L("当前窗口") : hit.ownerName), logFailure: false)
     }
 }

@@ -220,13 +220,20 @@ MSnip uses Swift and native macOS frameworks with no third-party dependencies. I
 
 | Feature | Default shortcuts |
 | --- | --- |
-| [Capture & annotate](https://msnip.online/en/guides/mac-screenshot-shortcuts/) | `⌥A` selects a region, window, or control. Choose from 12 markup tools or redact sensitive details offline. `⌥W` starts a timer. |
+| [Capture & annotate](https://msnip.online/en/guides/mac-screenshot-shortcuts/) | `⌥A` selects a region, window, or control. Choose from 13 markup tools or redact sensitive details offline. `⌥W` starts a timer. |
 | [Scrolling screenshots](https://msnip.online/en/guides/mac-scrolling-screenshot/) | `⌥F` lets you capture a page vertically or horizontally. Scroll manually or let MSnip scroll for you. |
 | [Pins & collages](https://msnip.online/en/guides/mac-pin-screenshot/) | After selecting a region, press `P` to pin it above other windows. Use `⌥Q` to combine images from the shelf. |
 | [OCR & LaTeX](https://msnip.online/en/guides/mac-ocr-latex-table/) | `⌥E` extracts text offline or copies a table as Markdown. For LaTeX, select an equation with `⌥A`, then press `⇧T`. |
 | [Selection & translate](https://msnip.online/en/guides/mac-selection-translate/) | `⌥D` translates a screenshot, `⌥X` translates selected text, and `⌥⇧X` replaces what you typed. Highlighting text opens a customizable PopClip-style action bar to search, open links or paths, pin notes/colors, shelve, or append/unwrap copy. |
 | [Screen recording](https://msnip.online/en/guides/mac-gif-screen-recorder/) | `⌥R` records a GIF or MP4. Draw as you record, then trim the clip. MP4 supports both system and microphone audio. |
 | [Paste](https://msnip.online/en/guides/claude-code-paste-image/) | `⌘V` pastes the image in chat, a file in Finder, or a PNG path when using Claude Code or Codex in a terminal. |
+
+**Markup tips**
+
+- Select Line or Arrow and turn on polyline mode in the style bar. Click to start and add corners. Double-click or press `Return` to finish. Use `⌘Z` or `Delete` to remove the last point and `Esc` to discard the draft. Drag to draw a single segment.
+- In **Settings → General → Default tool after selection**, pick a tool such as Rectangle or reuse the last tool. The default is **None**, so you can drag to move the selection. With a tool active, hold `Space` and drag to move it.
+- Captures, pins, and image editors share colors and styles. MSnip remembers line width, text size, and redaction size separately.
+- Choose **Solid redaction** in the Mosaic style bar. Pick black, white, or a custom color, then drag a box or click **Redact**. Copying or saving replaces the original pixels inside each box. Check the coverage before sharing, since automatic detection can miss sensitive details.
 
 <a id="install"></a>
 ## Direct Download & Permissions
@@ -274,7 +281,9 @@ Browser-downloaded builds are not Apple-notarized yet, so macOS adds a quarantin
 
 1. Enable MSnip in **System Settings › Privacy & Security › Accessibility**, then turn on **Show action bar on text selection** in **Settings › OCR & Translate**.
 2. Drag across text or double-click a word, then release (if only **Open Link** or **Open Path** is enabled, the bar appears only for matching selections).
-3. Some apps do not expose selections to Accessibility (password fields are always skipped). Press `⌥X` to open the translation window and paste manually, or `⌥D` for images and scans. While the bar is visible, press `Control` twice for keyboard navigation.
+3. Some apps don’t share selected text through Accessibility. Keep the text selected and press `⌥X` or choose **Translate Text / Selection** in the menu bar. If MSnip gets ordinary text through the app’s Copy menu and restores your clipboard, it asks once for that app. Check the app name before enabling, or click **×** to skip. You can undo immediately or change your choice later using **Enhanced Selection** at the bottom left of the translation window.
+4. By default, the bar only reads the selection. Enhanced Selection can temporarily use Copy when that app doesn’t share the selection. It may also copy images or tables, and clipboard managers may keep a history entry. Terminals with copy-on-select can still supply text directly. Password fields are always skipped.
+5. If that doesn’t work, paste the text manually or use `⌥D` for images and scans. While the bar is visible, press `Control` twice for keyboard navigation.
 
 </details>
 
@@ -340,7 +349,8 @@ bash scripts/bundle.sh --arch x86_64 # cross-compile Intel build (~4–5 MB unpa
 
 ## Feedback & License
 
-- Found a bug or have an idea? [Open an issue](https://github.com/xy-tuoren/MSnip/issues) (attaching **Settings › General › Copy Diagnostics** helps a lot).
+- [Search existing issues](https://github.com/xy-tuoren/MSnip/issues?q=is%3Aissue) or [report a bug, suggest a feature, or ask a question](https://github.com/xy-tuoren/MSnip/issues/new/choose) in English or Chinese.
+- For bugs, use **Settings › General › Settings & Diagnostics › Copy Diagnostics** soon after the problem occurs. Remove personal information and API keys from the report and attachments before posting.
 - Thanks to the [LINUX DO](https://linux.do/) community for feedback and suggestions, and to the native macOS tools that inspired MSnip.
 - **License**: [PolyForm Noncommercial License 1.0.0](LICENSE) (`PolyForm-Noncommercial-1.0.0`, source-available) — free for personal, research, and noncommercial use; commercial use or redistribution requires written permission.
 

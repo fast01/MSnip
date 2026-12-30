@@ -148,7 +148,7 @@ enum CollageMiniControlFactory {
     }
 }
 
-// MARK: - 自定义背景色盘浮窗
+// MARK: - 拼图与纯色遮挡的取色板
 
 /// 极客风自绘 Popover 弹出式取色板（2D 饱和度/明度画布 + 360° 色相滑条 + #HEX 输入 + 原生屏幕吸管 + 精选纯色与 5 款渐变，关闭即释放视图树）
 @MainActor
@@ -170,6 +170,10 @@ final class CollageColorPickerPopover: NSObject, NSPopoverDelegate, NSTextFieldD
     ]
 
     private let popover = NSPopover()
+    private var applySolid: ((RGBAColor) -> Void)?
+    #if DEBUG
+    var debugContentView: NSView? { popover.contentViewController?.view }
+    #endif
     private var svSquare: GeekCustomDrawView?
     private var hueBar: GeekCustomDrawView?
     private var hexField: NSTextField?
@@ -199,19 +203,59 @@ final class CollageColorPickerPopover: NSObject, NSPopoverDelegate, NSTextFieldD
 
     func popoverDidClose(_ notification: Notification) {
         popover.contentViewController = nil
+        applySolid = nil
         svSquare = nil; hueBar = nil; hexField = nil; presetGrid = nil
     }
 
-    func show(anchoredTo anchor: NSView, options: CollageOptions, onSelect: @escaping (Selection) -> Void) {
+    /// 遮挡只接受纯色。拖动和输入期间只更新色板，按完成或回车时一次写入历史。
+    func showSolid(anchoredTo anchor: NSView, color: RGBAColor, apply: @escaping (RGBAColor) -> Void) {
         closeIfShown()
-        self.onSelect = onSelect
+        onSelect = nil
+        applySolid = apply
+        popover.behavior = .transient
+        popover.animates = false
+        let root = buildPicker(initial: color, height: 192)
+        let done = GeekButton(title: L("完成"), style: .accent)
+        done.acceptsInactiveClick = true
+        done.frame = NSRect(x: 160, y: 154, width: 64, height: 26)
+        done.onClick = { [weak self] in self?.commitSolid() }
+        root.addSubview(done)
+        #if DEBUG
+        if DebugSettingsSnapshot.suppressPopoverPresentation { return }
+        #endif
+        guard let host = anchor.window else { return }
+        popover.show(relativeTo: anchor.bounds, of: anchor, preferredEdge: .maxY)
+        if let panel = root.window, panel.level <= host.level {
+            panel.level = .init(rawValue: host.level.rawValue + 1)
+        }
+        root.window?.makeFirstResponder(hexField)
+    }
 
-        let initRGB = options.effectiveSolidColor ?? RGBAColor(244, 246, 250)
+    private func commitSolid() {
+        guard let field = hexField, let apply = applySolid else { return }
+        guard let color = RGBAColor.parseColorString(field.stringValue) else {
+            field.selectText(nil)
+            NSSound.beep()
+            return
+        }
+        applySolid = nil
+        closeIfShown()
+        apply(color)
+    }
+
+    func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool {
+        guard control === hexField, applySolid != nil else { return false }
+        if selector == #selector(NSResponder.insertNewline(_:)) { commitSolid(); return true }
+        if selector == #selector(NSResponder.cancelOperation(_:)) { closeIfShown(); return true }
+        return false
+    }
+
+    private func buildPicker(initial initRGB: RGBAColor, height H: CGFloat) -> GeekSurfaceView {
         let hsv = ColorCopyFormat.rgbToHSV(r: Int(initRGB.r), g: Int(initRGB.g), b: Int(initRGB.b))
         self.hue = Double(hsv.h); self.sat = Double(hsv.s) / 100.0; self.val = Double(hsv.v) / 100.0
-        self.selectedSwatch = currentSelection(from: options)
+        selectedSwatch = .solid(initRGB)
 
-        let W: CGFloat = 236, H: CGFloat = 268
+        let W: CGFloat = 236
         let root = GeekSurfaceView(frame: NSRect(x: 0, y: 0, width: W, height: H), fill: GeekTheme.usesGlassSurface ? .clear : GeekTheme.cardBg)
         let vc = NSViewController(); vc.view = root
         popover.appearance = GeekTheme.popoverAppearance
@@ -246,8 +290,18 @@ final class CollageColorPickerPopover: NSObject, NSPopoverDelegate, NSTextFieldD
         hf.delegate = self
         let hexBox = GeekInputBox(frame: NSRect(x: 12, y: 154, width: 142, height: 26), field: hf, placeholder: "#RRGGBB", mono: true)
         hf.stringValue = initRGB.formatted(as: .hex)
+        hf.setAccessibilityLabel(L("色值"))
         root.addSubview(hexBox)
+        svSquare = sv; hueBar = hb; hexField = hf
+        return root
+    }
 
+    func show(anchoredTo anchor: NSView, options: CollageOptions, onSelect: @escaping (Selection) -> Void) {
+        closeIfShown()
+        self.onSelect = onSelect
+        let root = buildPicker(initial: options.effectiveSolidColor ?? RGBAColor(244, 246, 250), height: 268)
+        selectedSwatch = currentSelection(from: options)
+        let W = root.bounds.width
         let eyeBtn = GeekButton(title: L("吸色"), symbol: "eyedropper", style: .subtle)
         eyeBtn.frame = NSRect(x: 160, y: 154, width: 64, height: 26)
         eyeBtn.toolTip = L("用放大镜从屏幕或截图中吸取任意背景色")
@@ -286,7 +340,7 @@ final class CollageColorPickerPopover: NSObject, NSPopoverDelegate, NSTextFieldD
         }
         root.addSubview(grid)
 
-        self.svSquare = sv; self.hueBar = hb; self.hexField = hf; self.presetGrid = grid
+        presetGrid = grid
         popover.show(relativeTo: anchor.bounds, of: anchor, preferredEdge: .minX)
     }
 

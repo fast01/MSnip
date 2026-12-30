@@ -59,13 +59,20 @@ extension TranslationSettingsWindow {
         hkBtn.onClick = { [weak self] in self?.revealGlobalShortcuts(.textTranslate, .translateReplace) }
         content.addSubview(hkBtn); ocrLatex.textTransHotKeyBtn = hkBtn
 
+        let help = GeekButton(title: "", symbol: "questionmark.circle", style: .ghost)
+        help.setAccessibilityLabel(L("划词工具条帮助"))
+        help.onClick = { [weak help] in
+            guard let help else { return }
+            FloatingTooltipHUD.show(help.toolTip, anchorRectInView: help.bounds, of: help, style: .help)
+        }
+        ocrLatex.selectionHelpButton = help
         ocrLatex.selectionBubbleSwitch = addSwitchRow(
             L("选中文字后显示划词工具条"), row: 0, isOn: true,
             tip: L("在其他应用中拖选或双击文字后，光标旁显示划词工具条。连按两次 Control 可用键盘操作，右键可自定义或关闭。需要「辅助功能」权限。"),
-            in: selCard, onToggle: bindBoolConfig(\.selectionBubbleEnabled) { $0.relayoutOCRLatexCards() }
+            help: help, in: selCard, onToggle: bindBoolConfig(\.selectionBubbleEnabled) { $0.relayoutOCRLatexCards() }
         )
 
-        // 动态权限轻提醒（仅开启划词工具条且未授「辅助功能」权限时展开）
+        // 只有需要用户授权时才占用额外一行。
         let axRow = GeekFlippedView(frame: NSRect(x: 0, y: 0, width: cardW, height: 40))
         axRow.autoresizingMask = [.width]
         let axDiv = GeekSurfaceView(frame: NSRect(x: insetX, y: 0, width: cardW - insetX * 2, height: 1), fill: GeekTheme.divider)
@@ -84,7 +91,8 @@ extension TranslationSettingsWindow {
         )
         axDot.autoresizingMask = [.width]
         axRow.addSubview(axDot)
-        selCard.addSubview(axRow); ocrLatex.selectionAXHintRow = axRow
+        selCard.addSubview(axRow)
+        ocrLatex.selectionPermissionRow = axRow
 
         // 划词工具条默认收起形态与位置（上方 / 下方）
         (ocrLatex.selectionCompactRow, ocrLatex.selectionCompactSwitch) = addDynSwitchRow(
@@ -205,9 +213,9 @@ extension TranslationSettingsWindow {
         case .appleNative: return L("免费离线")
         case .googleFree:  return L("免 Key")
         default:
-            if !prof.isConfiguredReady { return L("待填写密钥") }
+            if let issue = prof.configurationIssue { return issue.setupStatus ?? L("待填写密钥") }
             if prof.kind.isLLMProtocol {
-                let m = prof.model.trimmingCharacters(in: .whitespacesAndNewlines)
+                let m = prof.model.trimmed
                 return m.isEmpty ? nil : m
             }
             return L("云翻译")
@@ -218,8 +226,7 @@ extension TranslationSettingsWindow {
         guard let pill = ocrLatex.transEnginePill else { return }
         let enabled = draft.profiles.filter(\.isEnabled)
         ocrLatex.translationProfiles = enabled
-        let active = draft.activeProfileID.flatMap { aid in enabled.first { $0.id == aid } } ?? enabled.first
-        if let active {
+        if let active = draft.resolvedActiveProfile {
             pill.symbolName = translationProviderSymbol(active.kind)
             pill.customDisplayTitle = active.displayName
         } else {
@@ -229,9 +236,16 @@ extension TranslationSettingsWindow {
     }
 
     func selectTranslationEngine(profileID pickedID: UUID) {
+        guard draft.profiles.contains(where: { $0.id == pickedID && $0.unreadyReason == nil }) else { return }
         let prevOCRProf = resolvedVisionProfileID(for: .ocr)
         let prevLatexProf = resolvedVisionProfileID(for: .latex)
+        let previous = draft.activeProfileID
         draft.activeProfileID = pickedID
+        guard persistDraft() else {
+            draft.activeProfileID = previous
+            refreshSaveStatus()
+            return
+        }
         if let row = draft.profiles.firstIndex(where: { $0.id == pickedID }) {
             // 「模型与服务」页按需构建，没打开过时服务列表还不存在：只记下选中行，打开该页时按它显示
             if let table = tableView {
@@ -240,7 +254,6 @@ extension TranslationSettingsWindow {
                 selectedIndex = row
             }
         }
-        persistDraft()
         if ocrLatex.hasLoadedConfigs {
             if ocrLatex.ocrConfig.engineKind == .visionLLM {
                 clearIncompatibleVisionOverrideIfNeeded(for: .ocr, previousProfileID: prevOCRProf)
@@ -257,7 +270,7 @@ extension TranslationSettingsWindow {
     func presentTranslationEngineMenu(anchoredTo anchor: NSView) {
         let enabled = draft.profiles.filter(\.isEnabled)
         ocrLatex.translationProfiles = enabled
-        let activeID = draft.activeProfileID.flatMap { aid in enabled.first { $0.id == aid }?.id } ?? enabled.first?.id
+        let activeID = draft.resolvedActiveProfile?.id
 
         let builtins = enabled.filter { $0.kind == .appleNative || $0.kind == .googleFree }
         let llms = enabled.filter { $0.kind.isLLMProtocol }
@@ -273,7 +286,8 @@ extension TranslationSettingsWindow {
                     title: prof.displayName,
                     subtitle: translationProviderSubtitle(prof),
                     symbol: translationProviderSymbol(prof.kind),
-                    isSelected: prof.id == activeID
+                    isSelected: prof.id == activeID,
+                    isEnabled: prof.isConfiguredReady
                 ))
             }
         }
@@ -308,6 +322,14 @@ extension TranslationSettingsWindow {
         let btnW = btn.widthFitting(atLeast: 96)
         btn.frame.size = NSSize(width: btnW, height: 24)
         btn.frame.origin.x = card.frame.maxX - 16 - btnW
+        if let help = ocrLatex.selectionHelpButton {
+            let text = cfg.selectionHelp
+            if help.toolTip != text {
+                FloatingTooltipHUD.hide(for: help)
+                help.toolTip = text
+                help.setAccessibilityHelp(text)
+            }
+        }
     }
 
     func refreshSelectionBarControls(with cfg: AppConfig) {
@@ -433,7 +455,7 @@ extension TranslationSettingsWindow {
         )
     }
 
-    func layoutTranslateSection(topY startY: CGFloat) -> CGFloat {
+    func layoutTranslateSection(topY startY: CGFloat, accessibilityGranted: Bool = AXIsProcessTrusted()) -> CGFloat {
         guard let trCard = ocrLatex.transCard, let selCard = ocrLatex.selectionCard else { return startY }
         if let hdr = ocrLatex.transHeaderLabel {
             GeekTheme.placeCentered(hdr, x: trCard.frame.minX + 16, width: 180, centerY: startY + 8.0)
@@ -452,11 +474,11 @@ extension TranslationSettingsWindow {
         selCard.frame.origin.y = selHeaderY + 24
 
         let bubbleOn = (ocrLatex.selectionBubbleSwitch?.isOn == true)
-        let showAXHint = bubbleOn && !AXIsProcessTrusted()
+        ocrLatex.selectionHelpButton?.isHidden = !bubbleOn || !accessibilityGranted
         let actions = SelectionActionKind.sanitized((appConfigProvider?() ?? AppConfig()).selectionBubbleActions)
         let showSearch = bubbleOn && actions.contains(.search)
         let rows: [(GeekFlippedView?, Bool)] = [
-            (ocrLatex.selectionAXHintRow, showAXHint),
+            (ocrLatex.selectionPermissionRow, bubbleOn && !accessibilityGranted),
             (ocrLatex.selectionCompactRow, bubbleOn),
             (ocrLatex.selectionPlacementRow, bubbleOn),
             (ocrLatex.selectionActionsRow, bubbleOn),

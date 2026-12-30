@@ -6,7 +6,7 @@ cd "$ROOT_DIR"
 source scripts/release-build.sh
 
 APP_NAME="MSnip"
-VERSION="1.5.4"
+VERSION="1.5.6"
 BUNDLE_ID="top.xy.msnip"
 DIST_DIR="$ROOT_DIR/dist"
 APP_BUNDLE="$DIST_DIR/$APP_NAME.app"
@@ -105,7 +105,7 @@ if [ "$BUILT_ARCHS" != "$TARGET_ARCH" ]; then
 fi
 echo "  ✓ 已生成 ${TARGET_ARCH} 二进制（最低 macOS ${MIN_MACOS}，SDK ${SDK_VER}）"
 
-strip "$FINAL_BIN" 2>/dev/null || strip -x "$FINAL_BIN" 2>/dev/null || true
+strip_release_binary "$FINAL_BIN" "$PACK_DIR"
 cp "$FINAL_BIN" "$MACOS_DIR/$APP_NAME"
 rm -f "$FINAL_BIN"
 chmod +x "$MACOS_DIR/$APP_NAME"

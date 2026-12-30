@@ -4,7 +4,7 @@ import MSnipCore
 
 /// 独立纯文本翻译浮窗控制器（划词 + 输入 + 多引擎并行对照 + 原生词典/TTS + 快捷模式 + 弹性高度；关闭即释放）
 @MainActor
-final class TextTranslateWindowController: NSObject, NSWindowDelegate, NSTextViewDelegate, ReleasableWindowOwner {
+final class TextTranslateWindowController: NSObject, NSWindowDelegate, NSTextViewDelegate, NSTextStorageDelegate, ReleasableWindowOwner {
     var onWindowClosed: (() -> Void)?
     var isWindowVisible: Bool { window?.isVisible ?? false }
     var onOpenSettings: (() -> Void)?
@@ -13,6 +13,8 @@ final class TextTranslateWindowController: NSObject, NSWindowDelegate, NSTextVie
     var showDictionaryProvider: (() -> Bool)?
     var windowPlacementProvider: (() -> TextTranslateWindowPlacement)?
     var textTranslateHotKeyProvider: (() -> String?)?
+    var canEnableSelection: (() -> Bool)?
+    var selectionControl: SelectionAppControl?
     var historyItemsProvider: (() -> [TextTranslationHistoryItem])?
     var onRecordHistory: ((TextTranslationHistoryItem) -> Void)?
     var onClearHistory: (() -> Void)?
@@ -94,7 +96,15 @@ final class TextTranslateWindowController: NSObject, NSWindowDelegate, NSTextVie
     var translationToken: UInt64 = 0
     var translationTask: Task<Void, Never>?
     var dictionaryTask: Task<Void, Never>?
-    var pendingAutoCloseWork: DispatchWorkItem?
+    private let autoClose = AppSwitchAutoClose()
+    private var cancelExternalClicks: (() -> Void)?
+    private var clickGeneration: UInt64 = 0
+    // 全局观察只收到其他应用的事件。窗内、子窗口和 MSnip 的其他窗口均不会触发，也不拦截原点击。
+    var observeExternalClicks: (@escaping (TimeInterval) -> Void) -> (() -> Void)? = { handler in
+        guard let token = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown],
+                                                           handler: { handler($0.timestamp) }) else { return nil }
+        return { NSEvent.removeMonitor(token) }
+    }
     var copyFeedbackWork: DispatchWorkItem?
     var streamingRelayoutWork: DispatchWorkItem?
     /// 当前会话按 `mode|src|dst|profileID|source` 缓存已完成的成功结果（复用 `[String: String]` 零泛型膨胀），关窗或清空即释
@@ -104,6 +114,7 @@ final class TextTranslateWindowController: NSObject, NSWindowDelegate, NSTextVie
     nonisolated(unsafe) var appearanceObserver: NSObjectProtocol?
 
     deinit {
+        cancelExternalClicks?()
         if let obs = appearanceObserver { NotificationCenter.default.removeObserver(obs) }
     }
 
@@ -170,11 +181,12 @@ final class TextTranslateWindowController: NSObject, NSWindowDelegate, NSTextVie
         needsAccessibilityHint: Bool = false,
         anchorPoint: NSPoint? = nil,
         initialMode: TranslationTaskMode = .translate,
-        isEditableSelection: Bool = false
+        isEditableSelection: Bool = false,
+        restoredMenuText: Bool = false
     ) {
         translationTask?.cancel()
         dictionaryTask?.cancel()
-        pendingAutoCloseWork?.cancel(); pendingAutoCloseWork = nil
+        autoClose.cancel()
         speechPronouncer.stop()
         translationToken &+= 1
 
@@ -188,19 +200,25 @@ final class TextTranslateWindowController: NSObject, NSWindowDelegate, NSTextVie
         selectedMode = initialMode
         isPinned = ResultWindowKind.textTranslate.isAlwaysOnTop
         self.sourceApp = sourceApp
-        self.sourceSelectionIsEditable = isEditableSelection && !(initialText?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+        self.sourceSelectionIsEditable = isEditableSelection && !(initialText?.trimmed.isEmpty ?? true)
         self.needsAccessibilityBanner = needsAccessibilityHint && (initialText == nil)
         self.currentDictEntry = nil
         self.pendingAutoHeightAfterPopover = false
 
         ensureWindowCreated()
         guard let win = window else { return }
+        resetSelectionControl()
+        if let sourceApp, !sourceApp.isTerminated, !needsAccessibilityHint, canEnableSelection?() == true,
+           let name = sourceApp.localizedName, !name.isEmpty,
+           let rule = SelectionAppRule(sourceApp.bundleIdentifier), rule.enabled || restoredMenuText {
+            selectionControl = SelectionAppControl(owner: self, rule: rule, name: name, icon: sourceApp.icon)
+        }
         if !win.isVisible { userManuallyResized = false }
 
         rebuildResultCards()
         syncControlsFromState()
 
-        let trimmed = initialText?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let trimmed = initialText?.trimmed ?? ""
         if !trimmed.isEmpty {
             rawSourceBeforeMerge = trimmed
             let prepared = autoMergeLines ? TextTranslationPipeline.mergeLineBreaks(trimmed) : trimmed
@@ -212,7 +230,7 @@ final class TextTranslateWindowController: NSObject, NSWindowDelegate, NSTextVie
         resetResultCardsText(placeholder: "")
         dictionaryCard.isHidden = true
 
-        updateSourceMetaAndPlaceholder(autoResize: false)
+        updateSourceMeta(autoResize: false)
         if let key = textTranslateHotKeyProvider?(), !key.isEmpty {
             sourcePlaceholderLabel.stringValue = L("输入文字按 ↩ 翻译 · 选中文字按 %@ 划词", key)
         } else {
@@ -234,18 +252,15 @@ final class TextTranslateWindowController: NSObject, NSWindowDelegate, NSTextVie
         applyWindowLevelAndPin()
         applyWindowTheme(dark: ResultWindowChrome.prefersDarkAppearance)
 
-        isSuppressingAutoClose = true
+        isSuppressingAutoClose = false
         NSApp.activate(ignoringOtherApps: true)
         win.orderFrontRegardless()
         win.makeKeyAndOrderFront(nil)
+        syncOutsideClickMonitor()
         ResultWindowChrome.alignTrafficLights(in: win, barHeight: 32, customX: [12])
         if trimmed.isEmpty {
             win.makeFirstResponder(sourceTextView)
         }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in
-            self?.isSuppressingAutoClose = false
-        }
-
         if !trimmed.isEmpty {
             triggerTranslation()
         }
@@ -277,6 +292,8 @@ final class TextTranslateWindowController: NSObject, NSWindowDelegate, NSTextVie
         root.wantsLayer = true
         panel.contentView = root
         self.window = panel
+        // 仍处理 ⌘Tab 等没有鼠标事件的切换。
+        autoClose.observe(panel) { [weak self] in self?.canAutoClose == true }
 
         speechPronouncer.onStateChanged = { [weak self] activeOwner in
             self?.syncSpeakingIndicators(activeOwnerID: activeOwner)
@@ -292,6 +309,34 @@ final class TextTranslateWindowController: NSObject, NSWindowDelegate, NSTextVie
         appearanceObserver = NotificationCenter.default.addObserver(forName: .msnipAppearanceDidChange, object: nil, queue: .main) { [weak self] _ in
             runOnMain { [weak self] in self?.applyWindowTheme(dark: ResultWindowChrome.prefersDarkAppearance) }
         }
+    }
+
+    private var canAutoClose: Bool {
+        !isPinned && !isSuppressingAutoClose
+            && !LanguagePickerPopover.shared.isShown && !MSnipOptionPopover.shared.isActive
+    }
+
+    /// 划词时小窗可能始终没拿到焦点。外部按下无需等应用失活，也不走切换应用的延时。
+    func syncOutsideClickMonitor() {
+        stopOutsideClickMonitor()
+        guard !isPinned, isWindowVisible, !InputEventAccess.shared.applicationReplaced else { return }
+        let generation = clickGeneration, start = ProcessInfo.processInfo.systemUptime
+        cancelExternalClicks = observeExternalClicks { [weak self] timestamp in
+            guard let self, generation == self.clickGeneration, timestamp >= start,
+                  let window = self.window, !NSApp.isHidden, AppSwitchAutoClose.isReady(window),
+                  self.canAutoClose else { return }
+            // close() 先发 windowWillClose。先把隐藏操作交给 WindowServer，
+            // 避免同一轮主线程上的监听移除、朗读停止和视图清理拖住画面。
+            window.orderOut(nil)
+            CATransaction.flush()
+            window.close()
+        }
+    }
+
+    func stopOutsideClickMonitor() {
+        clickGeneration &+= 1
+        cancelExternalClicks?()
+        cancelExternalClicks = nil
     }
 
     func closeWindow() {
@@ -327,34 +372,19 @@ final class TextTranslateWindowController: NSObject, NSWindowDelegate, NSTextVie
     }
 
     func windowDidBecomeKey(_ notification: Notification) {
+        autoClose.cancel()
         isSuppressingAutoClose = false
         ResultWindowChrome.alignTrafficLights(in: window, barHeight: 32, customX: [12])
         if let win = window { ResultWindowChrome.applyWindowLevel(to: win, alwaysOnTop: true) }
     }
 
-    func windowDidResignKey(_ notification: Notification) {
-        guard !isPinned, !isSuppressingAutoClose else { return }
-        pendingAutoCloseWork?.cancel()
-        let work = DispatchWorkItem { [weak self] in
-            runOnMain { [weak self] in
-                guard let self, !self.isPinned, !self.isSuppressingAutoClose,
-                      let win = self.window, win.isVisible, !win.isKeyWindow,
-                      !LanguagePickerPopover.shared.isShown,
-                      !MSnipOptionPopover.shared.isShown,
-                      NSApp.keyWindow == nil else { return }
-                self.closeWindow()
-            }
-        }
-        pendingAutoCloseWork = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.08, execute: work)
-    }
-
     func windowWillClose(_ notification: Notification) {
+        stopOutsideClickMonitor()
         FloatingTooltipHUD.hideAll()
         speechPronouncer.stopAndRelease()
         translationTask?.cancel(); translationTask = nil
         dictionaryTask?.cancel(); dictionaryTask = nil
-        pendingAutoCloseWork?.cancel(); pendingAutoCloseWork = nil
+        autoClose.stop()
         copyFeedbackWork?.cancel(); copyFeedbackWork = nil
         streamingRelayoutWork?.cancel(); streamingRelayoutWork = nil
         LanguagePickerPopover.shared.closeIfShown()
@@ -363,6 +393,7 @@ final class TextTranslateWindowController: NSObject, NSWindowDelegate, NSTextVie
             ResultWindowKind.textTranslate.saveFrame(f)
         }
         sourceApp = nil
+        resetSelectionControl()
         currentDictEntry = nil
         sessionResultCache.removeAll()
         cachedDictSource = nil
@@ -373,20 +404,30 @@ final class TextTranslateWindowController: NSObject, NSWindowDelegate, NSTextVie
             NotificationCenter.default.removeObserver(obs)
             appearanceObserver = nil
         }
+        sourceTextView?.textStorage?.delegate = nil
         sourceTextView?.delegate = nil
         window?.delegate = nil; window?.contentView = nil; window = nil
         onWindowClosed?()
     }
 
-    // MARK: - NSTextViewDelegate
+    // MARK: - 原文编辑
+
+    // 输入法组字先写入文本存储，选词后才触发 textDidChange。组字期间只切换提示。
+    nonisolated func textStorage(_ textStorage: NSTextStorage, didProcessEditing editedMask: NSTextStorageEditActions,
+                                 range editedRange: NSRange, changeInLength delta: Int) {
+        guard editedMask.contains(.editedCharacters) else { return }
+        let hasText = textStorage.length > 0
+        MainActor.assumeIsolated { sourcePlaceholderLabel.isHidden = hasText }
+    }
 
     func textDidChange(_ notification: Notification) {
         guard !isApplyingProgrammaticSourceEdit else { return }
+        resetSelectionControl()
         rawSourceBeforeMerge = nil
         if needsAccessibilityBanner && !sourceTextView.string.isEmpty {
             needsAccessibilityBanner = false
         }
-        updateSourceMetaAndPlaceholder(autoResize: true)
+        updateSourceMeta(autoResize: true)
     }
 
     func textView(_ textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {

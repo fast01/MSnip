@@ -1,4 +1,5 @@
 import AppKit
+import MSnipCore
 import CoreGraphics
 import Foundation
 import QuartzCore
@@ -7,8 +8,8 @@ import QuartzCore
 /// 解决 macOS 原生 `NSView.toolTip` 响应慢、高层级窗口被遮挡及样式不统一的问题，并支持「标题 + 多行要点」的更新摘要卡片。
 @MainActor
 enum FloatingTooltipHUD {
-    /// 普通悬停、带指向的快捷操作、向下展开并靠左对齐的版本说明。
-    enum Style { case standard, callout, version }
+    /// 点开的帮助沿用普通悬停的外观，允许移开指针阅读，也可由键盘或旁白打开。
+    enum Style { case standard, callout, version, help }
 
     private static var panel: NSPanel?
     private static var bubbleView: GeekCustomDrawView?
@@ -33,7 +34,8 @@ enum FloatingTooltipHUD {
         style: Style = .standard,
         preferBelow: Bool = false
     ) {
-        guard let raw = text?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty,
+        if currentStyle == .help && style != .help && ownerView?.window === view.window { return }
+        guard let raw = text?.trimmed, !raw.isEmpty,
               let win = view.window, win.isVisible, !view.isHiddenOrHasHiddenAncestor else {
             hide(for: view)
             return
@@ -44,7 +46,7 @@ enum FloatingTooltipHUD {
             return
         }
         let visibleScreen = win.convertToScreen(view.convert(visibleAnchor, to: nil))
-        guard visibleScreen.insetBy(dx: -4, dy: -4).contains(NSEvent.mouseLocation) else {
+        guard style == .help || visibleScreen.insetBy(dx: -4, dy: -4).contains(NSEvent.mouseLocation) else {
             hide(for: view)
             return
         }
@@ -66,13 +68,13 @@ enum FloatingTooltipHUD {
 
         let now = CACurrentMediaTime()
         let isWarm = (panel?.isVisible == true) || (now - lastVisibleAt < 0.28)
-        if isWarm {
-            present(animated: panel?.isVisible != true)
+        if style == .help || isWarm {
+            present(animated: style != .help && panel?.isVisible != true)
         } else {
             let work = DispatchWorkItem { [weak view] in
                 MainActor.assumeIsolated {
                     pendingWork = nil
-                    guard let view, ownerView === view, isPointerInsideOwnerAnchor() else {
+                    guard let view, ownerView === view, shouldRemainVisible() else {
                         hideAll()
                         return
                     }
@@ -80,8 +82,12 @@ enum FloatingTooltipHUD {
                 }
             }
             pendingWork = work
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.22, execute: work)
+            DispatchQueue.mainAfter(0.22, execute: work)
         }
+    }
+
+    static func endHover(for view: NSView) {
+        if currentStyle != .help { hide(for: view) }
     }
 
     static func hide(for view: NSView) {
@@ -104,7 +110,7 @@ enum FloatingTooltipHUD {
         currentAnchorInView = .zero
     }
 
-    private static func isPointerInsideOwnerAnchor() -> Bool {
+    private static func shouldRemainVisible() -> Bool {
         guard let view = ownerView, let win = view.window,
               win.isVisible, !view.isHiddenOrHasHiddenAncestor else { return false }
         let visibleAnchor = view.visibleRect.intersection(currentAnchorInView)
@@ -113,8 +119,17 @@ enum FloatingTooltipHUD {
         if abs(fullScreen.midX - currentAnchor.midX) > 3 || abs(fullScreen.midY - currentAnchor.midY) > 3 {
             return false
         }
+        if currentStyle == .help { return true }
         let visibleScreen = win.convertToScreen(view.convert(visibleAnchor, to: nil))
         return visibleScreen.insetBy(dx: -4, dy: -4).contains(NSEvent.mouseLocation)
+    }
+
+    private static func dismissForInput(_ event: NSEvent) -> Bool {
+        defer { hideAll() }
+        // 再点问号或按 Esc 只收起气泡。其他事件继续传给原来的控件。
+        guard currentStyle == .help, let owner = ownerView, let win = owner.window, event.window === win else { return false }
+        if event.type == .keyDown { return event.keyCode == 53 }
+        return event.type == .leftMouseDown && currentAnchorInView.contains(owner.convert(event.locationInWindow, from: nil))
     }
 
     private static func installDismissGuards(for view: NSView, window win: NSWindow) {
@@ -122,8 +137,7 @@ enum FloatingTooltipHUD {
         localEventMonitor = NSEvent.addLocalMonitorForEvents(
             matching: [.scrollWheel, .leftMouseDown, .rightMouseDown, .otherMouseDown, .keyDown]
         ) { event in
-            MainActor.assumeIsolated { Self.hideAll() }
-            return event
+            MainActor.assumeIsolated { Self.dismissForInput(event) } ? nil : event
         }
         let nc = NotificationCenter.default
         let dismiss: @Sendable (Notification) -> Void = { _ in
@@ -153,7 +167,7 @@ enum FloatingTooltipHUD {
         let timer = Timer(timeInterval: 0.15, repeats: true) { _ in
             MainActor.assumeIsolated {
                 guard panel?.isVisible == true else { hideAll(); return }
-                if !isPointerInsideOwnerAnchor() { hideAll() }
+                if !shouldRemainVisible() { hideAll() }
             }
         }
         RunLoop.main.add(timer, forMode: .common)

@@ -4,6 +4,8 @@ import MSnipCore
 
 func testSelectionActionBar() {
     testSelectionTrigger()
+    testSelectionRetries()
+    testAutomaticCopyPolicy()
     testSelectionFileTargets()
     testSelectionEditorLinks()
     testRelativePathActions()
@@ -324,8 +326,8 @@ private func testSelectionTrigger() {
     let next = Read.text("麦截", range: NSRange(location: 8, length: 2))
     func step(_ before: Read, _ after: Read, clicks: Int = 1, final: Bool = true,
               differentElement: Bool = false) -> SelectionBubbleStep {
-        SelectionGestureFilter.bubbleStep(before: before, after: after, clickCount: clicks,
-                                         differentElement: differentElement, final: final)
+        var inspection = SelectionBubbleInspection(before: before, clickCount: clicks, canReadTerminalCopy: false)
+        return inspection.step(after, differentElement: differentElement, final: final)
     }
     check(step(.empty, word, final: false) == .show, "新选中的短词第一次读到就展示")
     check(step(word, next) == .show, "同一单词出现在不同范围也要触发")
@@ -337,22 +339,6 @@ private func testSelectionTrigger() {
     check(step(word, word, clicks: 2) == .show && step(word, word, clicks: 3) == .show, "双击三击允许重新选中原词")
     check(step(.blocked, word) == .stop && step(word, .blocked, final: false) == .stop, "任一端命中受保护控件都停止")
     check(step(word, .empty, final: false) == .retry && step(word, .empty) == .stop, "明确无选区不得触发复制")
-    check(step(.unavailable, .unavailable, final: false) == .retry && step(.unavailable, .unavailable) == .fallback,
-          "辅助功能确实不可用才允许进一步判断剪贴板")
-    func retry(_ first: Read, _ last: Read, terminal: Bool = true, clicks: Int = 1) -> SelectionBubbleStep {
-        SelectionGestureFilter.bubbleStep(before: .empty, after: last, clickCount: clicks,
-                                         differentElement: false, retrying: first, isTerminal: terminal)
-    }
-    for (first, last) in [(Read.empty, Read.empty), (.empty, .unavailable), (.unavailable, .empty)] {
-        check(retry(first, last) == .terminalCopy && retry(first, last, clicks: 2) == .terminalCopy,
-              "终端自绘选区拖选或双击只能被动接收本次自动复制")
-        check(retry(first, last, terminal: false) == .stop, "普通应用报告空选区不能借用剪贴板")
-    }
-    check(retry(.empty, word) == .show && retry(.unavailable, word) == .show, "终端迟报的原生选区优先")
-    check(retry(.unavailable, .unavailable) == .fallback, "终端两次都读不到选区时保留原有复制通道")
-    check(retry(.empty, .blocked) == .stop && retry(.blocked, .empty) == .stop
-          && retry(word, .empty) == .stop && retry(word, .unavailable) == .stop,
-          "受保护或旧选区消失不能认领自动复制")
     let changes = "12-17(+203) → 12-18(+32) → 12-19(+37)"
     for text in [changes, "0", "123", "1234", "123456", "#6", "#74", "2026/12/19", "18:30", "1.5.2",
                  "¥1,234.00", "-3.50%", "+86 138 0000 0000", "192.168.0.1:8080", "3+5=8", "１２３", "١٢٣", "①"] {
