@@ -11,6 +11,8 @@ final class SelectionBubbleController: NSObject {
     var configuredActionsProvider: (() -> [SelectionActionKind])?
     var searchEngineProvider: (() -> SelectionSearchEngine)?
     var placementModeProvider: (() -> SelectionBubblePlacementMode)?
+    var placementAnchorProvider: (() -> SelectionBubbleAnchor)?
+    var placementOffsetProvider: (() -> CGFloat)?
     var compactIconProvider: (() -> Bool)?
     var onChangePlacementMode: ((SelectionBubblePlacementMode) -> Void)?
     var onToggleCompactIcon: ((Bool) -> Void)?
@@ -393,7 +395,10 @@ final class SelectionBubbleController: NSObject {
         )
         let vf = screen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
         let fullFrame = SelectionBubblePlacement.frame(
-            near: cursor, screenVisibleFrame: vf, bubbleSize: barView.fullSize, selection: selection, mode: mode
+            near: cursor, screenVisibleFrame: vf, bubbleSize: barView.fullSize, selection: selection,
+            mode: mode,
+            anchor: placementAnchorProvider?() ?? .center,
+            offset: placementOffsetProvider?() ?? SelectionBubblePlacement.defaultOffset
         )
         expansionFrame = canCollapse ? fullFrame : nil
         let bubbleFrame = canCollapse ? SelectionBubblePlacement.compactFrame(in: fullFrame) : fullFrame

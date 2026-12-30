@@ -19,6 +19,7 @@ struct AppConfig: Codable {
     var colorCopyFormat: ColorCopyFormat = .hex
     var showShortcutTips: Bool = true
     var autoSnapMode: AutoSnapMode = .windowAndControls
+    var keepCursorInScreenshot: Bool = false
     var showMenuBarIcon: Bool = true
     var preferredRecordingFormat: RecordingFormat = .gif
     var recordInteractionHUD: Bool = true
@@ -33,6 +34,8 @@ struct AppConfig: Codable {
     var selectionBubbleActions: [SelectionActionKind] = SelectionActionKind.defaultEnabled
     var selectionBubbleActionOrder: [SelectionActionKind] = SelectionActionKind.fullOrder(SelectionActionKind.defaultEnabled)
     var selectionSearchEngine: SelectionSearchEngine = .bing
+    var selectionBubblePosition: SelectionBubbleAnchor = .center
+    var selectionBubbleOffset: CGFloat = SelectionBubblePlacement.defaultOffset
     var textTranslateShowDictionary: Bool = true
     var textTranslatePlacement: TextTranslateWindowPlacement = .followCursor
     var exportImageFormat: CaptureExportFormat = .png
@@ -62,9 +65,9 @@ struct AppConfig: Codable {
         case defaultColorIndex, defaultLineWidth, lastSaveDirectory, recentSaveDirectories
         case pickedColor, textSizeStep, redactionSizeStep, shapeStyle, dashed, polyline
         case captureTool, lastTool, shapeTool, brushTool, redactionTool, redactionColor
-        case colorCopyFormat, showShortcutTips, autoSnapEnabled, autoSnapMode, showMenuBarIcon, preferredRecordingFormat, recordInteractionHUD, recordingOptions, defaultTextCapsule, defaultArrowStyle
+        case colorCopyFormat, showShortcutTips, autoSnapEnabled, autoSnapMode, keepCursorInScreenshot, showMenuBarIcon, preferredRecordingFormat, recordInteractionHUD, recordingOptions, defaultTextCapsule, defaultArrowStyle
         case ocrAutoOpenDualPane, ocrPresentation, ocrPresentationRevision, ocrAutoPolicy, translateAutoOpenDualPane
-        case selectionBubbleEnabled, selectionBubblePlacement, selectionBubbleCompactIcon, selectionBubbleActions, selectionBubbleActionOrder, selectionBubbleActionsRevision, selectionSearchEngine, textTranslateShowDictionary, textTranslatePlacement
+        case selectionBubbleEnabled, selectionBubblePlacement, selectionBubbleCompactIcon, selectionBubbleActions, selectionBubbleActionOrder, selectionBubbleActionsRevision, selectionSearchEngine, selectionBubblePosition, selectionBubbleOffset, textTranslateShowDictionary, textTranslatePlacement
         case exportImageFormat, exportAt1xScale, appearanceMode, surfaceStyle, terminalPasteAdaptEnabled
         case filenameTemplate, backdropAspectRatio, backdropWatermark, captureWatermark, captureCornerRadiusRatio
         case pinGlowStrength, topShelfHoverEnabled, topShelfTriggerMode, topShelfTriggerZone, autoAddScreenshotsToShelf
@@ -95,6 +98,12 @@ struct AppConfig: Codable {
 
     @inline(never) private static func encodeVal<T: Encodable>(_ c: inout KeyedEncodingContainer<CodingKeys>, _ value: T, _ key: CodingKeys) throws {
         try c.encode(value, forKey: key)
+    }
+
+    /// 工具条偏离光标的距离上限 200 点：再大已越过常规屏幕半幅，会被布局夹回，不如提前截断非法值
+    static func clampedSelectionBubbleOffset(_ value: CGFloat) -> CGFloat {
+        guard value.isFinite else { return SelectionBubblePlacement.defaultOffset }
+        return min(200, max(0, value))
     }
 
     init(from decoder: Decoder) throws {
@@ -147,6 +156,7 @@ struct AppConfig: Codable {
         showShortcutTips = Self.decodeBool(c, .showShortcutTips, true)
         autoSnapMode = AutoSnapMode(rawValue: Self.decodeInt(c, .autoSnapMode, -1))
             ?? (Self.decodeBool(c, .autoSnapEnabled, true) ? .windowAndControls : .off)
+        keepCursorInScreenshot = Self.decodeBool(c, .keepCursorInScreenshot, false)
         showMenuBarIcon = Self.decodeBool(c, .showMenuBarIcon, true)
         preferredRecordingFormat = Self.decodeVal(c, RecordingFormat.self, .preferredRecordingFormat) ?? .gif
         recordInteractionHUD = Self.decodeBool(c, .recordInteractionHUD, true)
@@ -176,6 +186,10 @@ struct AppConfig: Codable {
         selectionBubbleActionOrder = SelectionActionKind.fullOrder(bubbleRev < 2 ? ([.openLink, .openPath] + rawOrder) : rawOrder)
         selectionBubbleActions = SelectionActionKind.sanitized(selectionBubbleActionOrder.filter { decodedBubbleActions.contains($0) })
         selectionSearchEngine = Self.decodeVal(c, SelectionSearchEngine.self, .selectionSearchEngine) ?? .bing
+        selectionBubblePosition = Self.decodeVal(c, SelectionBubbleAnchor.self, .selectionBubblePosition) ?? .center
+        selectionBubbleOffset = Self.clampedSelectionBubbleOffset(
+            Self.decodeCGFloat(c, .selectionBubbleOffset, SelectionBubblePlacement.defaultOffset)
+        )
         textTranslateShowDictionary = Self.decodeBool(c, .textTranslateShowDictionary, true)
         textTranslatePlacement = Self.decodeVal(c, TextTranslateWindowPlacement.self, .textTranslatePlacement) ?? .followCursor
         exportImageFormat = Self.decodeVal(c, CaptureExportFormat.self, .exportImageFormat) ?? .png
@@ -240,6 +254,7 @@ struct AppConfig: Codable {
         try Self.encodeVal(&c, showShortcutTips, .showShortcutTips)
         try Self.encodeVal(&c, autoSnapMode.rawValue, .autoSnapMode)
         try Self.encodeVal(&c, autoSnapMode != .off, .autoSnapEnabled) // 供旧版读取
+        try Self.encodeVal(&c, keepCursorInScreenshot, .keepCursorInScreenshot)
         try Self.encodeVal(&c, showMenuBarIcon, .showMenuBarIcon)
         try Self.encodeVal(&c, preferredRecordingFormat, .preferredRecordingFormat)
         try Self.encodeVal(&c, recordInteractionHUD, .recordInteractionHUD)
@@ -260,6 +275,8 @@ struct AppConfig: Codable {
         try Self.encodeVal(&c, orderedKinds, .selectionBubbleActionOrder)
         try Self.encodeVal(&c, 2, .selectionBubbleActionsRevision)
         try Self.encodeVal(&c, selectionSearchEngine, .selectionSearchEngine)
+        try Self.encodeVal(&c, selectionBubblePosition, .selectionBubblePosition)
+        try Self.encodeVal(&c, Self.clampedSelectionBubbleOffset(selectionBubbleOffset), .selectionBubbleOffset)
         try Self.encodeVal(&c, textTranslateShowDictionary, .textTranslateShowDictionary)
         try Self.encodeVal(&c, textTranslatePlacement, .textTranslatePlacement)
         try Self.encodeVal(&c, exportImageFormat, .exportImageFormat)

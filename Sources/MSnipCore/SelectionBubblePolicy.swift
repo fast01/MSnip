@@ -133,9 +133,25 @@ public enum SelectionBubblePlacementMode: String, CaseIterable, Codable, Equatab
     }
 }
 
-/// 坐标均为 AppKit 全局屏幕点（左下角原点）。位置（上方/下方）与形态（完整条/收起小图标）正交组合。
+/// 划词工具条相对光标的水平方位（左/中/右），与垂直位置、偏离距离正交组合。
+/// 坐标沿用 AppKit 全局屏幕点（左下原点）。
+public enum SelectionBubbleAnchor: String, CaseIterable, Codable, Equatable, Sendable {
+    case leading, center, trailing
+
+    public var title: String {
+        switch self {
+        case .leading:  return L("左")
+        case .center:   return L("中")
+        case .trailing: return L("右")
+        }
+    }
+}
+
+/// 坐标均为 AppKit 全局屏幕点（左下角原点）。位置（上方/下方）、水平方位（左/中/右）、偏离距离与形态（完整条/收起小图标）正交组合。
 public enum SelectionBubblePlacement {
     public static let singleSize = CGSize(width: 26, height: 26)
+    /// 工具条边缘与光标之间的默认距离（与官方原默认上方间距一致）。
+    public static let defaultOffset: CGFloat = 10
 
     /// 只按直接显示的完整工具条计算一次避让与贴边，折叠和展开都使用这个矩形。
     public static func frame(
@@ -144,11 +160,25 @@ public enum SelectionBubblePlacement {
         bubbleSize size: CGSize = singleSize,
         margin: CGFloat = 8,
         selection: CGRect? = nil,
-        mode: SelectionBubblePlacementMode = .above
+        mode: SelectionBubblePlacementMode = .above,
+        anchor: SelectionBubbleAnchor = .center,
+        offset: CGFloat = SelectionBubblePlacement.defaultOffset
     ) -> CGRect {
         let screen = vf.insetBy(dx: margin, dy: margin)
-        var x = cursor.x - size.width * 0.5
-        let top = cursor.y + 10, bottom = cursor.y - 12 - size.height
+        let gap = min(max(0, offset), max(0, min(screen.width, screen.height) * 0.5 - size.height))
+        var x: CGFloat
+        switch anchor {
+        case .leading:  x = cursor.x - gap - size.width
+        case .center:   x = cursor.x - size.width * 0.5
+        case .trailing: x = cursor.x + gap
+        }
+        // 水平贴边翻转：所在一侧放不下就换到光标另一侧，仍放不下再由末尾 clamp 兜底。
+        switch anchor {
+        case .leading:  if x < screen.minX { x = cursor.x + gap }
+        case .trailing: if x + size.width > screen.maxX { x = cursor.x - gap - size.width }
+        case .center:   break
+        }
+        let top = cursor.y + gap, bottom = cursor.y - gap - size.height
         var y = mode == .above
             ? (top + size.height <= screen.maxY ? top : bottom)
             : (bottom >= screen.minY ? bottom : top)

@@ -73,6 +73,10 @@ extension AppController {
         }
         selectionBubbleController.configuredActionsProvider = { [weak self] in self?.config.selectionBubbleActions ?? SelectionActionKind.defaultEnabled }
         selectionBubbleController.searchEngineProvider = { [weak self] in self?.config.selectionSearchEngine ?? .bing }
+        selectionBubbleController.placementAnchorProvider = { [weak self] in self?.config.selectionBubblePosition ?? .center }
+        selectionBubbleController.placementOffsetProvider = { [weak self] in
+            self?.config.selectionBubbleOffset ?? SelectionBubblePlacement.defaultOffset
+        }
         selectionBubbleController.placementModeProvider = { [weak self] in self?.config.selectionBubblePlacement ?? .above }
         selectionBubbleController.compactIconProvider = { [weak self] in self?.config.selectionBubbleCompactIcon ?? false }
         selectionBubbleController.onChangePlacementMode = { [weak self] mode in
@@ -569,8 +573,8 @@ extension AppController {
         }
         guard beginScreenRead() else { return }
         Task { @MainActor [weak self] in
-            let snap = await ScreenCapturer.captureScreen(displayID: target.displayID)
             guard let self else { return }
+            let snap = await ScreenCapturer.captureScreen(displayID: target.displayID, showsCursor: self.config.keepCursorInScreenshot)
             self.endScreenRead()
             guard let snap else {
                 self.permissionGuide.show(opening: .screenRecording)

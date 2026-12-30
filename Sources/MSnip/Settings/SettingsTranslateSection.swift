@@ -145,6 +145,46 @@ extension TranslationSettingsWindow {
             }
         )
 
+        // 水平方位（左/中/右）与偏离光标的距离（有些应用划词后自带浮动工具栏，可据此错开避让）
+        let positionTip = L("水平方向相对光标的展示方位：左 / 中 / 右；贴近屏幕边缘时自动收回屏内。")
+        let positionRow = makeOCRLatexDynRow(L("划词工具条水平位置"), cardW: cardW, in: selCard, tip: positionTip)
+        let positionSeg = GeekSegmentControl(
+            items: SelectionBubbleAnchor.allCases.map(\.title),
+            selectedIndex: max(0, SelectionBubbleAnchor.allCases.firstIndex(of: (appConfigProvider?() ?? AppConfig()).selectionBubblePosition) ?? 0)
+        )
+        positionSeg.frame = NSRect(x: cardW - insetX - segW, y: ctrlY, width: segW, height: ctrlH)
+        positionSeg.autoresizingMask = [.minXMargin]
+        positionSeg.toolTip = positionTip
+        positionSeg.onSelect = { [weak self] idx in
+            let all = SelectionBubbleAnchor.allCases
+            guard all.indices.contains(idx) else { return }
+            self?.onAppConfigMutated? { $0.selectionBubblePosition = all[idx] }
+        }
+        positionRow.addSubview(positionSeg)
+        ocrLatex.selectionPositionRow = positionRow; ocrLatex.selectionPositionSegment = positionSeg
+
+        let offsetTip = L("工具条边缘与光标之间的最小距离（点），取值 0–200；默认 10。")
+        let offsetRow = makeOCRLatexDynRow(L("工具条偏离光标距离"), cardW: cardW, in: selCard, tip: offsetTip)
+        let offsetStepper = GeekNumericStepper(
+            frame: NSRect(x: cardW - insetX - segW, y: ctrlY, width: segW, height: ctrlH), unit: L("点"),
+            minusLabel: L("减小工具条偏离光标的距离"), plusLabel: L("增大工具条偏离光标的距离")
+        )
+        offsetStepper.autoresizingMask = [.minXMargin]
+        offsetStepper.toolTip = offsetTip
+        offsetStepper.onStep = { [weak self] delta in
+            guard let self else { return }
+            let current = self.appConfigProvider?().selectionBubbleOffset ?? SelectionBubblePlacement.defaultOffset
+            self.applySelectionBubbleOffset(current + CGFloat(delta) * 2)
+        }
+        bindInlineField(offsetStepper.field, onCommit: { [weak self] raw in
+            guard let self else { return }
+            let fallback = self.appConfigProvider?().selectionBubbleOffset ?? SelectionBubblePlacement.defaultOffset
+            let parsed = Double(raw.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { Double($0).isFinite ? CGFloat($0) : nil }
+            self.applySelectionBubbleOffset(parsed ?? fallback)
+        })
+        offsetRow.addSubview(offsetStepper)
+        ocrLatex.selectionOffsetRow = offsetRow; ocrLatex.selectionOffsetStepper = offsetStepper
+
         (ocrLatex.textAutoMergeRow, ocrLatex.textAutoMergeSwitch) = addDynSwitchRow(
             L("划词时自动合并断行"), cardW: cardW, isOn: draft.autoMergeLineBreaks,
             tip: L("从 PDF、论文或终端划词取词时，自动将多行硬换行合并成连贯段落后再翻译（小窗内可随时点「合并断行」还原）"),
@@ -294,6 +334,7 @@ extension TranslationSettingsWindow {
 
     func refreshSelectionBarControls(with cfg: AppConfig) {
         let actions = SelectionActionKind.sanitized(cfg.selectionBubbleActions)
+        syncSelectionBubblePositionControls(with: cfg)
         let primary = actions.filter { !$0.isContextOnly }
         let preview = primary.isEmpty ? actions : primary
         let summary = actions.count <= 3
@@ -308,6 +349,30 @@ extension TranslationSettingsWindow {
         if let idx = SelectionSearchEngine.allCases.firstIndex(of: cfg.selectionSearchEngine) {
             ocrLatex.selectionSearchSegment?.selectedIndex = idx
         }
+    }
+
+    /// 回显工具条方位与偏离距离；夹取后的值同步回配置，避免界面与持久化不一致
+    func syncSelectionBubblePositionControls(with cfg: AppConfig) {
+        if let idx = SelectionBubbleAnchor.allCases.firstIndex(of: cfg.selectionBubblePosition) {
+            ocrLatex.selectionPositionSegment?.selectedIndex = idx
+        }
+        let clamped = AppConfig.clampedSelectionBubbleOffset(cfg.selectionBubbleOffset)
+        if clamped != cfg.selectionBubbleOffset {
+            onAppConfigMutated? { $0.selectionBubbleOffset = clamped }
+        }
+        ocrLatex.selectionOffsetStepper?.field.stringValue = clamped.formatted()
+        ocrLatex.selectionOffsetStepper?.canDecrement = clamped > 0
+        ocrLatex.selectionOffsetStepper?.canIncrement = clamped < 200
+    }
+
+    func applySelectionBubbleOffset(_ value: CGFloat) {
+        let clamped = AppConfig.clampedSelectionBubbleOffset(value)
+        guard (appConfigProvider?() ?? AppConfig()).selectionBubbleOffset != clamped else {
+            syncSelectionBubblePositionControls(with: appConfigProvider?() ?? AppConfig())
+            return
+        }
+        onAppConfigMutated? { $0.selectionBubbleOffset = clamped }
+        syncSelectionBubblePositionControls(with: appConfigProvider?() ?? AppConfig())
     }
 
     func presentSelectionActionsPopover(anchoredTo anchor: NSView) {
@@ -417,6 +482,8 @@ extension TranslationSettingsWindow {
             (ocrLatex.selectionCompactRow, bubbleOn),
             (ocrLatex.selectionPlacementRow, bubbleOn),
             (ocrLatex.selectionActionsRow, bubbleOn),
+            (ocrLatex.selectionPositionRow, bubbleOn),
+            (ocrLatex.selectionOffsetRow, bubbleOn),
             (ocrLatex.selectionSearchRow, showSearch),
             (ocrLatex.textAutoMergeRow, true),
             (ocrLatex.textDictRow, true)

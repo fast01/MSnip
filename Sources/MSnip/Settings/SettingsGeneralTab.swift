@@ -7,7 +7,7 @@ import MSnipCore
 final class GeneralModeControls {
     var exportFmtPill: GeekDropdownPill?; var export1xSwitch: GeekToggleSwitch?; var terminalAdaptSwitch: GeekToggleSwitch?
     var appearanceSegment: GeekSegmentControl?; var surfaceStyleSegment: GeekSegmentControl?
-    var captureToolPill: GeekDropdownPill?; var languagePill: GeekDropdownPill?; var themeToggleBtn: GeekButton?
+    var cursorSwitch: GeekToggleSwitch?; var captureToolPill: GeekDropdownPill?; var languagePill: GeekDropdownPill?; var themeToggleBtn: GeekButton?
     var gifPresetSegment: GeekSegmentControl?; var mp4ResSegment: GeekSegmentControl?
     var mp4FpsSegment: GeekSegmentControl?; var mp4AudioModeSegment: GeekSegmentControl?
     var recordCursorSwitch: GeekToggleSwitch?; var recordAudioSwitch: GeekToggleSwitch?; var recordMicSwitch: GeekToggleSwitch?
@@ -31,8 +31,8 @@ extension TranslationSettingsWindow {
         // 1) 系统权限（录屏、辅助功能及按需展示的升级免重授权限入口）
         let permCard = buildPermissionsCard(y: 18, cardX: cardX, cardW: cardW, in: content)
 
-        // 2) 基础
-        let baseCard = makeSettingsCard(title: L("基础"), rows: 9, y: permCard.frame.maxY + sectionGap, cardX: cardX, cardW: cardW, in: content)
+        // 2) 基础（10 行：外观模式、界面质感、自动识别、框选后默认工具、保留光标、界面语言、开机自启、菜单栏图标、快捷键提示、保存位置）
+        let baseCard = makeSettingsCard(title: L("基础"), rows: 10, y: permCard.frame.maxY + sectionGap, cardX: cardX, cardW: cardW, in: content)
 
         modeControls.appearanceSegment = addSegmentRow(
             L("外观模式"), row: 0, width: 276, items: AppAppearanceMode.allCases.map(\.title),
@@ -68,8 +68,9 @@ extension TranslationSettingsWindow {
                 cfg.captureTool = tools[idx]; return true
             }
         )
+        modeControls.cursorSwitch = addBoolSwitchRow(L("截图时，保留光标指针"), row: 4, tip: L("区域与全屏截图会包含鼠标指针；仅对 ScreenCaptureKit 抓帧生效，录屏的「录屏显示鼠标光标」独立控制"), in: baseCard, \.keepCursorInScreenshot)
         modeControls.languagePill = addDropdownRow(
-            L("界面语言"), row: 4, width: dropdownWidth, symbol: "globe", items: MSnipInterfaceLanguage.allCases.map(\.nativeName),
+            L("界面语言"), row: 5, width: dropdownWidth, symbol: "globe", items: MSnipInterfaceLanguage.allCases.map(\.nativeName),
             tip: L("切换 MSnip 的界面语言（重启后生效）；「跟随系统」时按 macOS 首选语言自动选择"), in: baseCard
         ) { idx in
             let all = MSnipInterfaceLanguage.allCases
@@ -79,12 +80,12 @@ extension TranslationSettingsWindow {
                 MSnipRelauncher.relaunch(arguments: ["--settings"])
             }
         }
-        loginSwitch = addSwitchRow(L("开机自动启动"), row: 5, in: baseCard) { on in _ = LaunchAtLoginManager.setEnabled(on) }
+        loginSwitch = addSwitchRow(L("开机自动启动"), row: 6, in: baseCard) { on in _ = LaunchAtLoginManager.setEnabled(on) }
         menuBarIconSwitch = addBoolSwitchRow(
-            L("在菜单栏中显示"), row: 6, isOn: true,
+            L("在菜单栏中显示"), row: 7, isOn: true,
             tip: L("隐藏后快捷键仍然有效；在启动台或访达中再次打开 MSnip 即可回到设置"), in: baseCard, \.showMenuBarIcon
         )
-        tipsSwitch = addBoolSwitchRow(L("截图时显示快捷键提示"), row: 7, in: baseCard, \.showShortcutTips)
+        tipsSwitch = addBoolSwitchRow(L("截图时显示快捷键提示"), row: 8, in: baseCard, \.showShortcutTips)
 
         let saveY = baseCard.bounds.height - rowH
         baseCard.addHairline(atY: saveY)
@@ -163,6 +164,7 @@ extension TranslationSettingsWindow {
         menuBarIconSwitch?.isOn = cfg.showMenuBarIcon
         tipsSwitch.isOn = cfg.showShortcutTips
         autoSnapSegment.selectedIndex = cfg.autoSnapMode.rawValue
+        modeControls.cursorSwitch?.isOn = cfg.keepCursorInScreenshot
         modeControls.captureToolPill?.selectedIndex = CaptureToolPreference.choices.firstIndex(of: cfg.captureTool) ?? 0
         modeControls.languagePill?.selectedIndex = MSnipInterfaceLanguage.allCases.firstIndex(of: .current()) ?? 0
         keychainSwitch?.isOn = draft.preferKeychainStorage
